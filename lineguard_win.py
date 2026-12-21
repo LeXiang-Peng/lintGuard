@@ -440,6 +440,24 @@ def kill_watch_tree(pid):
         seen.add(target)
         subprocess.run(["taskkill", "/PID", str(target), "/T", "/F"], capture_output=True)
 
+def kill_watch_instances(root):
+    """Stop orphaned PyInstaller watch children (including SYSTEM tasks)."""
+    if not is_windows():
+        return
+    root_abs = os.path.abspath(root)
+    ps = (
+        "$root = %s; "
+        "Get-CimInstance Win32_Process -Filter \"Name='LineGuard.exe'\" | "
+        "Where-Object { $_.CommandLine -and ("
+        "$_.CommandLine -like ('*--root \"' + $root + '\"*') -or "
+        "$_.CommandLine -like ('*--root ' + $root + ' --hidden*') -or "
+        "$_.CommandLine -like ('*--root ' + $root + ' --once*')"
+        ") } | ForEach-Object { taskkill /PID $_.ProcessId /T /F | Out-Null }"
+    ) % _ps_quote(root_abs)
+    subprocess.run(
+        ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+
 def startup_dir():
     appdata = os.environ.get("APPDATA")
     return os.path.join(appdata, r"Microsoft\Windows\Start Menu\Programs\Startup") if appdata else None
@@ -481,16 +499,47 @@ def remove_startup_shortcut(root):
         except OSError as exc:
             print("无法删除旧启动快捷方式 %s: %s" % (lnk, exc))
 
-def remove_logon_task(root):
+SYSTEM_TASK_USER = "NT AUTHORITY\\SYSTEM"
+
+def startup_task_register_ps(root):
+    name = watch_task_name(root)
+    root_abs = os.path.abspath(root)
+    execute = self_argv()[0]
+    argument = watch_task_argument(root_abs)
+    return (
+        "$ErrorActionPreference = 'Stop'; "
+        "$action = New-ScheduledTaskAction -Execute %s -Argument %s -WorkingDirectory %s; "
+        "$trigger = New-ScheduledTaskTrigger -AtStartup; "
+        "$principal = New-ScheduledTaskPrincipal -UserId %s -LogonType ServiceAccount -RunLevel Highest; "
+        "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries "
+        "-DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); "
+        "Register-ScheduledTask -TaskName %s -Action $action -Trigger $trigger "
+        "-Principal $principal -Settings $settings -Force | Out-Null; "
+        "$task = Get-ScheduledTask -TaskName %s -ErrorAction Stop; "
+        "if ($task.Principal.RunLevel.ToString() -ne 'Highest') { throw 'RunLevel 不是 Highest' }; "
+        "if ($task.Principal.UserId -notmatch 'SYSTEM') { throw 'Principal 不是 SYSTEM' }"
+    ) % (_ps_quote(execute), _ps_quote(argument), _ps_quote(root_abs),
+         _ps_quote(SYSTEM_TASK_USER), _ps_quote(name), _ps_quote(name))
+
+def startup_task_remove_ps(root):
+    name = watch_task_name(root)
+    return (
+        "$ErrorActionPreference = 'SilentlyContinue'; "
+        "Stop-ScheduledTask -TaskName %s; "
+        "$t = Get-ScheduledTask -TaskName %s -ErrorAction SilentlyContinue; "
+        "if ($t) { Unregister-ScheduledTask -TaskName %s -Confirm:$false }"
+    ) % (_ps_quote(name), _ps_quote(name), _ps_quote(name))
+
+def remove_startup_task(root):
     if not is_windows():
         return
     name = watch_task_name(root)
-    subprocess.run(["schtasks", "/Delete", "/TN", name, "/F"],
+    subprocess.run(["schtasks", "/End", "/TN", name],
                    capture_output=True, text=True, encoding="utf-8", errors="replace")
-    ps = ("$t = Get-ScheduledTask -TaskName %s -ErrorAction SilentlyContinue; "
-          "if ($t) { Unregister-ScheduledTask -TaskName %s -Confirm:$false }") % (
-              _ps_quote(name), _ps_quote(name))
-    subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+    subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+                    startup_task_remove_ps(root)],
+                   capture_output=True, text=True, encoding="utf-8", errors="replace")
+    subprocess.run(["schtasks", "/Delete", "/TN", name, "/F"],
                    capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 def watch_task_argument(root):
@@ -499,40 +548,25 @@ def watch_task_argument(root):
         return 'watch --root "%s" --hidden' % root_abs
     return '"%s" watch --root "%s" --hidden' % (_entry_script(), root_abs)
 
-def create_logon_task(root):
+def create_startup_task(root):
     if not is_windows():
-        print("非 Windows，跳过登录计划任务。")
+        print("非 Windows，跳过开机计划任务。")
         return None
     if not is_admin():
-        raise GuardError("创建最高权限登录计划任务需要管理员权限")
+        raise GuardError("创建最高权限开机计划任务需要管理员权限")
     name = watch_task_name(root)
-    root_abs = os.path.abspath(root)
-    execute = self_argv()[0]
-    argument = watch_task_argument(root_abs)
-    user_id = current_user_id()
-    if not user_id:
-        raise GuardError("无法确定当前用户，不能创建登录计划任务")
-    ps = (
-        "$ErrorActionPreference = 'Stop'; "
-        "$action = New-ScheduledTaskAction -Execute %s -Argument %s -WorkingDirectory %s; "
-        "$trigger = New-ScheduledTaskTrigger -AtLogOn -User %s; "
-        "$principal = New-ScheduledTaskPrincipal -UserId %s -LogonType Interactive -RunLevel Highest; "
-        "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries "
-        "-DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); "
-        "Register-ScheduledTask -TaskName %s -Action $action -Trigger $trigger "
-        "-Principal $principal -Settings $settings -Force | Out-Null; "
-        "$task = Get-ScheduledTask -TaskName %s -ErrorAction Stop; "
-        "if ($task.Principal.RunLevel.ToString() -ne 'Highest') { throw 'RunLevel 不是 Highest' }"
-    ) % (_ps_quote(execute), _ps_quote(argument), _ps_quote(root_abs),
-         _ps_quote(user_id), _ps_quote(user_id), _ps_quote(name), _ps_quote(name))
-    proc = subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+    proc = subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command",
+                           startup_task_register_ps(root)],
                           capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
-        raise GuardError("创建登录计划任务失败: %s" % (detail or name))
-    print("已创建最高权限登录计划任务: %s" % name)
+        raise GuardError("创建开机计划任务失败: %s" % (detail or name))
+    print("已创建最高权限开机计划任务: %s" % name)
     remove_startup_shortcut(root)
     return name
+
+create_logon_task = create_startup_task
+remove_logon_task = remove_startup_task
 
 FILE_NOTIFY_CHANGE_FILE_NAME = 0x00000001
 FILE_NOTIFY_CHANGE_DIR_NAME = 0x00000002
@@ -630,11 +664,58 @@ def drain_change_notification(handle):
             return False
 
 
+WTS_NO_SESSION = 0xFFFFFFFF
+
+
+def current_process_session_id():
+    if not is_windows():
+        return None
+    try:
+        kernel32 = ctypes.windll.kernel32
+        session_id = wintypes.DWORD()
+        pid = int(kernel32.GetCurrentProcessId())
+        if not kernel32.ProcessIdToSessionId(pid, ctypes.byref(session_id)):
+            return None
+        return int(session_id.value)
+    except Exception:
+        return None
+
+
+def active_console_session_id():
+    if not is_windows():
+        return None
+    try:
+        sid = int(ctypes.windll.kernel32.WTSGetActiveConsoleSessionId())
+    except Exception:
+        return None
+    if sid in (0, WTS_NO_SESSION, 0xFFFFFFFFFFFFFFFF):
+        return None
+    return sid
+
+
+def _wts_send_message(session_id, title, text, flags):
+    title_s, text_s = str(title), str(text)
+    response = wintypes.DWORD()
+    wchar = ctypes.sizeof(wintypes.WCHAR)
+    ok = ctypes.windll.wtsapi32.WTSSendMessageW(
+        None, int(session_id), title_s, len(title_s) * wchar,
+        text_s, len(text_s) * wchar, int(flags), 0, ctypes.byref(response), True)
+    if not ok:
+        return 0
+    return int(response.value)
+
+
 def show_message_box(title, text):
     if not is_windows():
         return 0
     try:
         flags = MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST
+        session_id = current_process_session_id()
+        if session_id == 0:
+            target = active_console_session_id()
+            if not target:
+                return 0
+            return int(_wts_send_message(target, title, text, flags) or 0)
         return int(ctypes.windll.user32.MessageBoxW(None, str(text), str(title), flags))
     except Exception:
         return 0

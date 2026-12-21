@@ -20,7 +20,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 
 **LineGuard 的思路：不要把规范寄托在 Agent 的自觉上，而是把规范变成它会立刻撞上的失败条件。**
 
-- 保存时，`watch` 在后台立即检查并写入日志；隐藏模式下发现违规会弹出可关闭的错误窗口，并在项目根目录追加带日期的错误日志。
+- 保存时，`watch` 在后台立即检查并写入日志；隐藏模式下若存在活动用户会话会弹出可关闭的错误窗口，并在项目根目录追加带日期的错误日志。无用户会话时只写日期错误日志。
 - 提交时，`pre-commit` hook 检查暂存区；违规直接非零退出，提交被拦下。
 - 1000 行是**硬上限**，源码配置不能调高，只能在打包前调低或按需增删规则。
 - 人写代码和 Agent 写代码共用同一套规则：没有“Agent 例外”。
@@ -32,7 +32,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 ## 核心特性
 
 - **一个文件就是安装器。** 不需要目标项目安装 Python，也不需要记命令。复制到项目根目录，以管理员身份运行即可。
-- **保存时后台监控。** `watch` 以管理员权限在后台隐藏运行，不显示黑窗口或控制台；Windows 下用目录变更事件驱动，空闲时不反复遍历项目。发现违规时弹出可关闭的错误窗口，监控不中断，并在项目根目录写入 `lineguard-errors-YYYY-MM-DD.log`。停止、结束或卸载监控需要管理员权限。
+- **保存时后台监控。** `watch` 以 SYSTEM 系统级启动任务在开机后运行，未登录也监控；不显示黑窗口或控制台。Windows 下用目录变更事件驱动，空闲时不反复遍历项目。有活动用户会话时发现违规会弹出可关闭的错误窗口，监控不中断；无用户会话时只写项目根目录的 `lineguard-errors-YYYY-MM-DD.log`。停止、结束或卸载监控需要管理员权限。
 - **提交时拦得住。** `pre-commit` hook 检查**暂存区**内容；文件超限或违反规则时直接以非零退出码阻止提交。
 - **规则能扩展。** 内置规则可开关；支持逐行正则规则和任意外部命令。修改这些规则需要改 `lineguard_config.py` 并重新打包。
 - **安装后不易误删。** 核心文件通过管理员 ACL 与 Windows 高完整性标签保护；普通权限不能删除或改写，管理员可以卸载。
@@ -50,7 +50,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 
 - 使用打包进 exe 的源码配置，不读取、不生成 `.lineguard.json`；若发现旧版配置文件会先重置 ACL 再删除
 - 安装 git `pre-commit` hook（已有 hook 会备份并继续调用）
-- 启动保存监听并创建最高权限的 Windows 登录计划任务（登录后以管理员启动 watch）
+- 启动保存监听并创建最高权限的 Windows 开机自启/系统级启动任务（AtStartup，SYSTEM；开机未登录也监控）
 - 设置 ACL 与高完整性保护
 
 > 保存监听用于**提示**；提交前 hook 才是**硬拦截**。这是跨编辑器场景下最可靠的边界。
@@ -75,7 +75,7 @@ LineGuard: 通过（检查 1 个文件）
 
 ## 给 Agent 的使用方式
 
-1. 安装后，Agent 修改或保存文件时查看 watch 日志（`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`）和项目根目录的 `lineguard-errors-YYYY-MM-DD.log`；隐藏后台发现违规时还会弹出可关闭的错误窗口。也可以直接运行 `LineGuard.exe check` 获取即时反馈。
+1. 安装后，Agent 修改或保存文件时查看 watch 日志（`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`）和项目根目录的 `lineguard-errors-YYYY-MM-DD.log`；隐藏后台发现违规时，有活动用户会话还会弹出可关闭的错误窗口，无用户会话时只写日期错误日志。也可以直接运行 `LineGuard.exe check` 获取即时反馈。
 2. Agent 提交前由 `pre-commit` hook 强制验证；失败输出就是下一轮修复的指令。
 3. 对 Agent 明确三条纪律：**不得绕过 hook、不得删除保护文件、不得调高 1000 行上限**。
 
@@ -88,11 +88,11 @@ LineGuard: 通过（检查 1 个文件）
 | 1000 行硬上限 | 默认 1000 行通过，1001 行失败；源码配置不能调高超过 1000 |
 | 内置规范 | git 冲突标记、行尾空白、文件末尾缺少换行（空文件除外） |
 | 暂存区检查 | `check --staged` 使用 git index 内容，避免工作区已改短但暂存区仍超限 |
-| 保存监听 | `watch` 需管理员权限；后台隐藏运行，无窗口。Windows 下事件驱动监听保存，空闲不遍历项目；违规时弹窗可关闭，并追加根目录日期错误日志。停止/结束/卸载需管理员 |
+| 保存监听 | 开机自启/系统级启动任务（AtStartup，SYSTEM）；开机未登录也监控。后台隐藏运行，无窗口。Windows 下事件驱动监听保存，空闲不遍历项目；有活动用户会话时违规弹窗可关闭，并始终追加根目录日期错误日志。停止/结束/卸载需管理员 |
 | 提交拦截 | git pre-commit hook 在违规时返回非零退出码 |
 | 规则扩展 | 打包前在 `lineguard_config.py` 中设置 `rules`、`regex_rules`、`external_commands` |
 | 可复现安装 | 无参数 exe 自动安装；`--no-elevate`/`--no-acl` 等隐藏开关用于测试 |
-| 管理员卸载 | `LineGuard.exe uninstall` 清理 hook、旧版配置文件、监听、登录计划任务和 ACL |
+| 管理员卸载 | `LineGuard.exe uninstall` 清理 hook、旧版配置文件、监听、开机自启/系统级启动任务（AtStartup，SYSTEM）和 ACL |
 
 ## 源码配置（打包前）
 
@@ -200,12 +200,12 @@ LineGuard.exe uninstall
 - 安装器控制台已禁用 QuickEdit（选择模式），鼠标点击不会让安装暂停；旧版本若窗口标题变成“选择 …”，按 Enter/Esc 恢复后更新到当前版本。
 - 安装器需要以管理员身份运行（右键“以管理员身份运行”或双击后允许 UAC 提权）；取消 UAC 会报错退出。
 - `watch` 需要管理员权限。非管理员运行 `watch` 时会请求 UAC 并以管理员重新启动；取消 UAC 会报错退出。`--once` 会等待提权后的进程并返回其退出码。
-- 安装后与登录自启的 `watch` 使用 `--hidden`，在后台隐藏运行，不显示黑窗口或任何控制台窗口。手动前台运行 `watch`（不带 `--hidden`）仍可在当前控制台调试，违规信息输出到控制台。
-- 隐藏后台模式发现违规时，用独立线程弹出标题为 `LineGuard` 的错误窗口，内容包括项目根目录、前几条 FAIL 摘要和错误日志路径；点击“确定”即可关闭。弹窗不阻塞监控主循环，同一批错误不会重复弹出，错误内容变化后会再次提示。测试或自动场景可用隐藏开关 `--no-notify` 关闭弹窗。
+- 安装后与开机自启/系统级启动任务（AtStartup，SYSTEM）的 `watch` 使用 `--hidden`，在后台隐藏运行，不显示黑窗口或任何控制台窗口。手动前台运行 `watch`（不带 `--hidden`）仍可在当前控制台调试，违规信息输出到控制台。
+- 隐藏后台模式发现违规时，用独立线程提示：有活动用户会话时弹出标题为 `LineGuard` 的错误窗口，内容包括项目根目录、前几条 FAIL 摘要和错误日志路径；点击“确定”即可关闭。SYSTEM 在会话 0 运行时，弹窗发送到当前活动控制台会话。无用户会话时跳过弹窗，只写日期错误日志。弹窗不阻塞监控主循环，同一批错误不会重复弹出，错误内容变化后会再次提示。测试或自动场景可用隐藏开关 `--no-notify` 关闭弹窗。
 - Windows 下 `watch` 使用目录变更通知等待文件新增、改名、大小或最后写入变化，只在真正变化后扫描并检查；空闲时不按间隔遍历项目。非 Windows 或系统 API 失败时回退为轮询。`--interval` 用于回退轮询和变更后的短暂合并等待。
 - 停止、结束（`Stop-Process` / 结束进程）或卸载监控需要管理员权限。
 - `check` 不需要管理员权限。
-- 登录自启使用最高权限登录计划任务（`LineGuard-watch-<hash>`，当前用户、登录时、RunLevel Highest，Action 含 `watch --hidden`），不再使用普通权限启动快捷方式。登录自启的含义是：**当前用户登录 Windows 之后**才启动 watch，不是系统开机但尚未登录时就运行。
+- 开机自启/系统级启动任务（AtStartup，SYSTEM）使用最高权限计划任务（`LineGuard-watch-<hash>`，Principal `NT AUTHORITY\SYSTEM`、LogonType ServiceAccount、RunLevel Highest，触发器 AtStartup，Action 含 `watch --hidden`），不再使用普通权限启动快捷方式。开机自启的含义是：**系统开机后即使尚未有用户登录也会启动 watch 并持续监控**。再次安装时会用 `-Force` 覆盖同名旧 AtLogOn 任务。
 - 安装路径限制：桌面目录本身（含 OneDrive 重定向桌面）、盘符根目录、UNC 共享根目录会被拒绝；桌面下/磁盘下的子文件夹允许。
 - 不是 git 仓库时，安装会跳过 hook 并提示，不会执行 `git init`。
 - 安装不读取、不生成 `.lineguard.json`。若发现旧版该文件，会先重置 ACL 再删除，并打印已清理。源码配置非法（例如非法正则）时返回退出码 2。
@@ -221,12 +221,12 @@ LineGuard.exe uninstall
 LineGuard.exe uninstall
 ```
 
-卸载会恢复 ACL、停止 watch、删除登录计划任务、旧启动快捷方式和 `.lineguard` 状态，并恢复旧的 pre-commit hook。若仍有残留，可按 README 中的 `icacls` 步骤重置后删除。
+卸载需要管理员权限。卸载会恢复 ACL、先停止再删除开机自启/系统级启动任务（AtStartup，SYSTEM）、停止 watch、删除旧启动快捷方式和 `.lineguard` 状态，并恢复旧的 pre-commit hook。停止或结束监控同样需要管理员权限。若仍有残留，可按 README 中的 `icacls` 步骤重置后删除。
 
 ## 边界与限制
 
 - **保存监听不能阻止编辑器保存。** 它是保存后的自动检查提示；真正硬拦截发生在 `git commit` 时。VS Code 的 `onWillSaveTextDocument` API 也不能取消保存。隐藏模式下的违规弹窗可以关闭，关闭后监控继续运行。
-- **登录自启不是开机自启。** 计划任务在当前用户登录 Windows 后启动 watch；系统已开机但用户尚未登录时不会运行。
+- **开机自启/系统级启动任务（AtStartup，SYSTEM）在未登录时也会监控。** 系统开机后即以 SYSTEM 启动 watch。无活动用户会话时只写日期错误日志；有活动用户会话时才会弹窗。
 - **仅支持 Windows。** 安装器依赖 Windows UAC、`icacls` 与高完整性标签。
 - **提交拦截依赖 git。** 非 git 项目只安装 watch，不安装 hook。
 - **exe 未签名。** Windows SmartScreen 可能提示未知发布者；可自行从源码构建。
@@ -290,7 +290,8 @@ lineguard/
 - watch 手动与自动启动、后台 `--hidden`、PID 与日志（测试使用 `--no-elevate`，不弹 UAC）
 - 事件驱动 watch 仍能检测保存；违规时写入根目录日期错误日志，无违规不生成
 - 隐藏模式违规通知去重、不阻塞主循环；`--no-notify` 关闭弹窗（测试不弹真实 MessageBox）
-- 登录计划任务名稳定可查，任务参数含 `--hidden`
+- 开机自启/系统级启动任务名稳定可查，任务参数含 AtStartup、SYSTEM、Highest 与 `--hidden`
+- 会话 0 通知走活动控制台会话；无用户会话时跳过弹窗且不崩溃；会话大于 0 仍用 MessageBox
 
 ## Contributing
 

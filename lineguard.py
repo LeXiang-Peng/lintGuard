@@ -13,7 +13,7 @@ from lineguard_win import (
     apply_acl,
     close_change_notification,
     console_is_independent,
-    create_logon_task,
+    create_startup_task,
     disable_console_quick_edit,
     drain_change_notification,
     elevate_and_wait,
@@ -28,13 +28,14 @@ from lineguard_win import (
     is_unc_root,
     is_windows,
     issues_signature,
+    kill_watch_instances,
     kill_watch_tree,
     next_change_notification,
     norm_path,
     open_change_notification,
     program_dir,
     protected_paths,
-    remove_logon_task,
+    remove_startup_task,
     remove_startup_shortcut,
     reset_acl,
     self_argv,
@@ -723,17 +724,17 @@ def ensure_state_dir(root):
 
 def stop_existing_watch(root):
     pid_path = watch_pid_path(root)
-    if not os.path.isfile(pid_path):
-        return
-    try:
-        with open(pid_path, "r", encoding="utf-8") as fh:
-            pid = int(fh.read().strip())
-        if pid > 0:
-            kill_watch_tree(pid)
-            print("已停止旧保存监听进程 PID %s" % pid)
-            time.sleep(0.3)
-    except (OSError, ValueError):
-        pass
+    if os.path.isfile(pid_path):
+        try:
+            with open(pid_path, "r", encoding="utf-8") as fh:
+                pid = int(fh.read().strip())
+            if pid > 0:
+                kill_watch_tree(pid)
+                print("已停止旧保存监听进程 PID %s" % pid)
+                time.sleep(0.3)
+        except (OSError, ValueError):
+            pass
+    kill_watch_instances(root)
 
 def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevated=False):
     root = validate_install_root(root)
@@ -766,7 +767,7 @@ def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevate
         start_watch_process(root)
         watch_status = "started"
     if shortcut and watch:
-        create_logon_task(root)
+        create_startup_task(root)
         shortcut_status = "created"
     acl_status = "skipped"
     if acl:
@@ -785,7 +786,7 @@ def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevate
     print("watch: %s" % watch_status)
     if watch:
         print("watch 日志: %s" % watch_log_path(root))
-    print("logon-task: %s" % shortcut_status)
+    print("startup-task: %s" % shortcut_status)
     print("ACL: %s" % acl_status)
     print("退出码: 0")
     return 0
@@ -803,6 +804,7 @@ def cmd_uninstall(root):
             reset_acl(path)
         reset_acl(os.path.join(root, STATE_DIR))
         reset_acl(config_path(root), recursive=False)
+    remove_startup_task(root)
     pid_path = watch_pid_path(root)
     if os.path.isfile(pid_path):
         try:
@@ -810,7 +812,7 @@ def cmd_uninstall(root):
             kill_watch_tree(pid)
         except Exception:
             pass
-    remove_logon_task(root)
+    kill_watch_instances(root)
     remove_startup_shortcut(root)
     hook = find_hook_path(root)
     if hook and os.path.isfile(hook):

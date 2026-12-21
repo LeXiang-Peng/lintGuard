@@ -780,6 +780,78 @@ class LineGuardWatchTests(unittest.TestCase):
         time.sleep(0.1)
         self.assertEqual(len(calls), before)
 
+    def test_startup_task_atstartup_system_highest_hidden(self):
+        import lineguard_win as win
+        ps = win.startup_task_register_ps(self.proj.dir)
+        self.assertIn("New-ScheduledTaskTrigger -AtStartup", ps)
+        self.assertNotIn("AtLogOn", ps)
+        self.assertIn("NT AUTHORITY\\SYSTEM", ps)
+        self.assertIn("ServiceAccount", ps)
+        self.assertIn("Highest", ps)
+        self.assertIn("--hidden", ps)
+        self.assertIn("-Force", ps)
+        self.assertIn(lineguard.watch_task_name(self.proj.dir), ps)
+        self.assertIn("watch --root", ps)
+        remove_ps = win.startup_task_remove_ps(self.proj.dir)
+        self.assertIn("Stop-ScheduledTask", remove_ps)
+        self.assertLess(remove_ps.find("Stop-ScheduledTask"),
+                        remove_ps.find("Unregister-ScheduledTask"))
+
+    def test_session0_notify_wts_and_skip_without_session(self):
+        import lineguard_win as win
+        calls = {"box": 0, "wts": []}
+
+        class Kernel(object):
+            def __init__(self, session, console):
+                self.session, self.console = session, console
+
+            def GetCurrentProcessId(self):
+                return 42
+
+            def ProcessIdToSessionId(self, pid, out):
+                out._obj.value = self.session
+                return 1
+
+            def WTSGetActiveConsoleSessionId(self):
+                return self.console
+
+        class User32(object):
+            def MessageBoxW(self, *args):
+                calls["box"] += 1
+                return 1
+
+        class Wts(object):
+            def WTSSendMessageW(self, server, session, title, tlen, text, mlen,
+                                flags, timeout, resp, wait):
+                calls["wts"].append(int(session))
+                resp._obj.value = 1
+                return 1
+
+        class Windll(object):
+            def __init__(self, session, console):
+                self.kernel32 = Kernel(session, console)
+                self.user32 = User32()
+                self.wtsapi32 = Wts()
+
+        old = win.ctypes.windll
+        try:
+            win.ctypes.windll = Windll(0, 0xFFFFFFFF)
+            self.assertEqual(win.show_message_box("LineGuard", "no session"), 0)
+            self.assertEqual(calls["box"], 0)
+            self.assertEqual(calls["wts"], [])
+            win.ctypes.windll = Windll(0, 0)
+            self.assertEqual(win.show_message_box("LineGuard", "console 0"), 0)
+            win.ctypes.windll = Windll(0, 1)
+            self.assertEqual(win.show_message_box("LineGuard", "session0"), 1)
+            self.assertEqual(calls["wts"], [1])
+            self.assertEqual(calls["box"], 0)
+            win.ctypes.windll = Windll(1, 1)
+            self.assertEqual(win.show_message_box("LineGuard", "user session"), 1)
+            self.assertEqual(calls["box"], 1)
+            self.assertEqual(calls["wts"], [1])
+        finally:
+            win.ctypes.windll = old
+
 
 class LineGuardCliTests(unittest.TestCase):
     def test_help_and_version(self):
