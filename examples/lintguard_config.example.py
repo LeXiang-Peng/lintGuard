@@ -9,8 +9,6 @@ CONFIG_PATCH = {
     "exclude_files": [],
     "rules": {
         "max_lines": True,
-        "conflict_markers": True,
-        "trailing_whitespace": True,
     },
     "max_lines_extensions": [".py", ".js", ".ts", ".java", ".go", ".rs", ".cs", ".cpp", ".h"],
     "rule_exemptions": {},

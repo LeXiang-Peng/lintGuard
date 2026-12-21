@@ -10,11 +10,11 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Version: 1.0.0](https://img.shields.io/badge/version-1.0.0-blue)](#)
 [![Single executable](https://img.shields.io/badge/single-exe-111111)](#三分钟上手)
-[![Tests: 63 passed](https://img.shields.io/badge/tests-63%20passed-brightgreen)](#开发)
+[![Tests: 62 passed](https://img.shields.io/badge/tests-62%20passed-brightgreen)](#开发)
 
 </div>
 
-lintGuard 是 Windows 上的 AI Coding Agent 硬规范工具。它把“别写太长、别留冲突标记、别违反规则”从提示词变成工具层的硬失败：**保存时提示，提交时拦截，开机后持续监控**。
+lintGuard 是 Windows 上的 AI Coding Agent 硬规范工具。它把“别写太长、别违反自定义规则”从提示词变成工具层的硬失败：**保存时提示，提交时拦截，开机后持续监控**。
 
 单个 `lintGuard.exe` 放到项目根目录即可安装，目标项目不需要 Python，也没有运行时配置文件。
 

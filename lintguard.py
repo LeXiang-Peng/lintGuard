@@ -71,8 +71,7 @@ WATCH_INTERVAL = 1.0
 DEFAULT_EXTENSIONS = list(INCLUDE_EXTENSIONS)
 DEFAULT_EXCLUDE_DIRS = list(EXCLUDE_DIRS)
 DEFAULT_INCLUDE_DIRS = list(INCLUDE_DIRS)
-CONFLICT_RE = re.compile(r"^(<{7}|={7}|>{7}|\|{7})(\s|$)")
-BUILTIN_RULE_KEYS = ("max_lines", "conflict_markers", "trailing_whitespace")
+BUILTIN_RULE_KEYS = ("max_lines",)
 
 def _utf8_stdio():
     for stream in (sys.stdout, sys.stderr):
@@ -389,17 +388,6 @@ def check_text(rel, text, cfg):
     if (rules.get("max_lines", True) and "max_lines" not in exempt and nlines > limit
             and ext in {_norm_ext(e) for e in cfg.get("max_lines_extensions", PURE_CODE_EXTENSIONS)}):
         issues.append(Issue(rel, "max_lines", "实际 %d 行，上限 %d 行" % (nlines, limit)))
-    if rules.get("conflict_markers", True):
-        for i, line in enumerate(lines, 1):
-            if CONFLICT_RE.match(line):
-                issues.append(Issue(rel, "conflict_markers", "发现 git 冲突标记", i))
-    if rules.get("trailing_whitespace", True):
-        for i, raw in enumerate(text.splitlines(True), 1):
-            body = raw[:-1] if raw.endswith("\n") else raw
-            if body.endswith("\r"):
-                body = body[:-1]
-            if body.endswith(" ") or body.endswith("\t"):
-                issues.append(Issue(rel, "trailing_whitespace", "行尾存在空白", i))
     for rule in cfg.get("regex_rules") or []:
         if rule.get("extensions") and ext not in rule["extensions"]:
             continue

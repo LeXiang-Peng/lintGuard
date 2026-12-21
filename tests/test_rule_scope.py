@@ -78,6 +78,13 @@ class RuleScopeTests(unittest.TestCase):
         cfg = lintguard.merge_config(raw)
         self.assertEqual(lintguard.check_text("big.js", lines_file(1001), cfg), [])
 
+    def test_only_max_lines_is_builtin(self):
+        write(os.path.join(self.dir, "noise.py"), "<<<<<<< HEAD\nhello \n=======\n>>>>>>> br")
+        code, out, err = run_main(["check", "--root", self.dir])
+        self.assertEqual(code, 0, out + err)
+        cfg = lintguard.merge_config(lintguard.CONFIG)
+        self.assertEqual(set(cfg["rules"]), {"max_lines"})
+
 
 if __name__ == "__main__":
     unittest.main()

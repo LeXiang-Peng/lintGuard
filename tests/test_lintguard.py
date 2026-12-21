@@ -124,35 +124,6 @@ class LintGuardUnitTests(unittest.TestCase):
         self.assertIn("1000", out)
         self.assertIn("max_lines", out)
 
-    def test_builtin_rules_and_disable(self):
-        conflict = os.path.join(self.proj.dir, "c.py")
-        trail = os.path.join(self.proj.dir, "t.py")
-        nonew = os.path.join(self.proj.dir, "n.py")
-        write(conflict, "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> br\n", newline=False)
-        write(trail, "hello \n", newline=False)
-        write(nonew, "hello", newline=False)
-        r = run_lg(["check", "--root", self.proj.dir])
-        self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("conflict_markers", r.stdout)
-        self.assertIn("trailing_whitespace", r.stdout)
-        cfg = source_config()
-        cfg["rules"]["conflict_markers"] = False
-        cfg["rules"]["trailing_whitespace"] = False
-        with patched_config(cfg):
-            code, out, err = run_main(["check", "--root", self.proj.dir])
-        self.assertEqual(code, 0, out + err)
-
-    def test_json_exemptions_keep_other_builtin_rules(self):
-        payload = "<<<<<<< HEAD\n{\n" + ",\n".join(
-            '  "item_%d": %d' % (i, i) for i in range(1, 1501)) + "\n} \n"
-        path = os.path.join(self.proj.dir, "conflict.json")
-        write(path, payload, newline=False)
-        r = run_lg(["check", "--root", self.proj.dir])
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("conflict_markers", r.stdout)
-        self.assertIn("trailing_whitespace", r.stdout)
-        self.assertNotIn("max_lines", r.stdout)
-
     def test_rule_exemptions_config_validation(self):
         cfg = source_config()
         cfg["rule_exemptions"] = {"json": ["max_lines"]}
@@ -229,7 +200,7 @@ class LintGuardUnitTests(unittest.TestCase):
         self.assertEqual(cfg["include_dirs"], [])
         self.assertIn("node_modules", cfg["exclude_dirs"])
         self.assertTrue(cfg["rules"]["max_lines"])
-        self.assertEqual(set(cfg["rules"]), {"max_lines", "conflict_markers", "trailing_whitespace"})
+        self.assertEqual(set(cfg["rules"]), {"max_lines"})
         self.assertIn(".js", cfg["max_lines_extensions"])
         self.assertIn(".java", cfg["max_lines_extensions"])
         self.assertNotIn(".css", cfg["max_lines_extensions"])
@@ -466,14 +437,6 @@ class LintGuardGitE2ETests(unittest.TestCase):
         blocked_out = blocked.stdout + blocked.stderr
         self.assertNotEqual(blocked.returncode, 0, blocked_out)
         self.assertIn("max_lines", blocked_out)
-        write(os.path.join(self.proj.dir, "trail.py"), "hello \n", newline=False)
-        self.proj._git(["add", "trail.py"])
-        blocked2 = self._commit("trail", extra=["--no-verify"])
-        blocked2_out = blocked2.stdout + blocked2.stderr
-        self.assertNotEqual(blocked2.returncode, 0, blocked2_out)
-        self.assertIn("trailing_whitespace", blocked2_out)
-        self.proj._git(["rm", "--cached", "-f", "trail.py"])
-        os.remove(os.path.join(self.proj.dir, "trail.py"))
         write(os.path.join(self.proj.dir, "too_long.py"), lines_file(10), newline=False)
         self.proj._git(["add", "too_long.py"])
         ok = self._commit("fixed", extra=["--no-verify"])

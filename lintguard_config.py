@@ -46,8 +46,6 @@ CONFIG = {
     "protect_extension_rename": bool(PROTECT_EXTENSION_RENAME),
     "rules": {
         "max_lines": True,
-        "conflict_markers": True,
-        "trailing_whitespace": True,
     },
     "max_lines_extensions": list(PURE_CODE_EXTENSIONS),
     # 可按扩展名额外豁免内置规则。
