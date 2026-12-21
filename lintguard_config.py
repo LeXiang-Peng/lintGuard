@@ -42,6 +42,10 @@ CONFIG = {
         "trailing_whitespace": True,
         "final_newline": True,
     },
+    # 按扩展名豁免内置规则。JSON 数据文件可能很长且通常不以换行结尾。
+    "rule_exemptions": {
+        ".json": ["max_lines", "final_newline"],
+    },
     "regex_rules": [],
     "external_commands": [],
 }

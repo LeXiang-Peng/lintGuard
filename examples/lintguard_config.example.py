@@ -13,6 +13,9 @@ CONFIG_PATCH = {
         "trailing_whitespace": True,
         "final_newline": True,
     },
+    "rule_exemptions": {
+        ".json": ["max_lines", "final_newline"],
+    },
     "regex_rules": [
         {
             "id": "no_todo",

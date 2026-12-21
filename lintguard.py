@@ -105,6 +105,7 @@ def _fallback_config():
         "exclude_files": [],
         "protect_extension_rename": bool(PROTECT_EXTENSION_RENAME),
         "rules": {k: True for k in BUILTIN_RULE_KEYS},
+        "rule_exemptions": {".json": ["max_lines", "final_newline"]},
         "regex_rules": [],
         "external_commands": [],
     }
@@ -143,6 +144,18 @@ def merge_config(raw):
         for key in BUILTIN_RULE_KEYS:
             if key in raw["rules"]:
                 cfg["rules"][key] = bool(raw["rules"][key])
+    if "rule_exemptions" in raw:
+        if not isinstance(raw["rule_exemptions"], dict):
+            raise GuardError("rule_exemptions 必须是对象")
+        exemptions = {}
+        for ext, names in raw["rule_exemptions"].items():
+            if not isinstance(ext, str) or not ext.strip():
+                raise GuardError("rule_exemptions 的扩展名必须是非空字符串")
+            if (not isinstance(names, list) or not all(isinstance(x, str) for x in names)
+                    or any(x not in BUILTIN_RULE_KEYS for x in names)):
+                raise GuardError("rule_exemptions.%s 必须是内置规则名字符串数组" % ext)
+            exemptions[_norm_ext(ext)] = list(names)
+        cfg["rule_exemptions"] = exemptions
     cfg["regex_rules"] = []
     if "regex_rules" in raw:
         if not isinstance(raw["regex_rules"], list):
@@ -370,8 +383,10 @@ class Issue:
 
 def check_text(rel, text, cfg):
     issues, rules, lines = [], cfg["rules"], text.splitlines()
+    ext = os.path.splitext(rel)[1].lower()
+    exempt = set((cfg.get("rule_exemptions") or {}).get(ext) or ())
     nlines, limit = count_lines(text), int(cfg["max_lines"])
-    if rules.get("max_lines", True) and nlines > limit:
+    if rules.get("max_lines", True) and "max_lines" not in exempt and nlines > limit:
         issues.append(Issue(rel, "max_lines", "实际 %d 行，上限 %d 行" % (nlines, limit)))
     if rules.get("conflict_markers", True):
         for i, line in enumerate(lines, 1):
@@ -384,9 +399,9 @@ def check_text(rel, text, cfg):
                 body = body[:-1]
             if body.endswith(" ") or body.endswith("\t"):
                 issues.append(Issue(rel, "trailing_whitespace", "行尾存在空白", i))
-    if rules.get("final_newline", True) and text != "" and not text.endswith("\n"):
+    if (rules.get("final_newline", True) and "final_newline" not in exempt
+            and text != "" and not text.endswith("\n")):
         issues.append(Issue(rel, "final_newline", "文件末尾缺少换行"))
-    ext = os.path.splitext(rel)[1].lower()
     for rule in cfg.get("regex_rules") or []:
         if rule.get("extensions") and ext not in rule["extensions"]:
             continue

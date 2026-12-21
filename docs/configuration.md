@@ -22,6 +22,9 @@ CONFIG = {
         "trailing_whitespace": True,
         "final_newline": True,
     },
+    "rule_exemptions": {
+        ".json": ["max_lines", "final_newline"],
+    },
     "regex_rules": [],
     "external_commands": [],
 }
@@ -36,10 +39,23 @@ CONFIG = {
 | `exclude_files` | 额外排除的文件名或通配符 |
 | `protect_extension_rename` | 扩展名保护开关，默认开启 |
 | `rules` | 内置规则开关：`max_lines`、`conflict_markers`、`trailing_whitespace`、`final_newline` |
+| `rule_exemptions` | 按扩展名豁免内置规则；默认 JSON 文件不检查 `max_lines` 与 `final_newline` |
 | `regex_rules` | 逐行正则规则，匹配即违规；支持 `extensions` 过滤 |
 | `external_commands` | 外部 linter 命令；非零退出即拦截，命令不存在也报错 |
 
 完整示例见 [`../examples/lintguard_config.example.py`](../examples/lintguard_config.example.py)。
+
+## 按扩展名豁免内置规则
+
+JSON 数据文件可能天然超过 1000 行，且通常不以换行结尾，因此默认豁免 `max_lines` 与 `final_newline`。JSON 文件仍参与冲突标记、行尾空白、自定义正则与外部 linter 检查。可按需修改：
+
+```python
+"rule_exemptions": {
+    ".json": ["max_lines", "final_newline"],
+}
+```
+
+值必须是对象；键为扩展名（如 `.json`），值为 `rules` 中内置规则名组成的字符串数组。
 
 ## 包含与排除文件夹
 
