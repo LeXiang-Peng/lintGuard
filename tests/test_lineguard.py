@@ -416,6 +416,72 @@ class LineGuardGitE2ETests(unittest.TestCase):
         self.assertEqual(commit2.returncode, 0, commit2.stdout + commit2.stderr)
         self.assertTrue(os.path.isfile(marker), "旧 hook 应继续被调用")
 
+    def _commit(self, message, extra=None):
+        args = ["git", "-C", self.proj.dir, "commit"]
+        if extra:
+            args.extend(extra)
+        args.extend(["-m", message])
+        return subprocess.run(
+            args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+
+    def test_no_verify_commit_blocked_and_normal_commit_succeeds(self):
+        r = run_lg(["install", "--root", self.proj.dir, "--no-elevate", "--no-acl", "--no-watch"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        hooks = os.path.join(self.proj.dir, ".git", "hooks")
+        self.assertTrue(os.path.isfile(os.path.join(hooks, "prepare-commit-msg")))
+        write(os.path.join(self.proj.dir, "too_long.py"), lines_file(1001), newline=False)
+        self.proj._git(["add", "too_long.py"])
+        blocked = self._commit("too long", extra=["--no-verify"])
+        blocked_out = blocked.stdout + blocked.stderr
+        self.assertNotEqual(blocked.returncode, 0, blocked_out)
+        self.assertIn("max_lines", blocked_out)
+        write(os.path.join(self.proj.dir, "trail.py"), "hello \n", newline=False)
+        self.proj._git(["add", "trail.py"])
+        blocked2 = self._commit("trail", extra=["--no-verify"])
+        blocked2_out = blocked2.stdout + blocked2.stderr
+        self.assertNotEqual(blocked2.returncode, 0, blocked2_out)
+        self.assertIn("trailing_whitespace", blocked2_out)
+        self.proj._git(["rm", "--cached", "-f", "trail.py"])
+        os.remove(os.path.join(self.proj.dir, "trail.py"))
+        write(os.path.join(self.proj.dir, "too_long.py"), lines_file(10), newline=False)
+        self.proj._git(["add", "too_long.py"])
+        ok = self._commit("fixed", extra=["--no-verify"])
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
+        self.proj._git(["add", "ok.py"])
+        normal = self._commit("normal")
+        self.assertEqual(normal.returncode, 0, normal.stdout + normal.stderr)
+
+    def test_old_prepare_commit_msg_hook_kept_and_uninstall_restores(self):
+        hooks = os.path.join(self.proj.dir, ".git", "hooks")
+        os.makedirs(hooks, exist_ok=True)
+        old_pre = os.path.join(hooks, "pre-commit")
+        old_prep = os.path.join(hooks, "prepare-commit-msg")
+        pre_marker = os.path.join(self.proj.dir, "old-pre-ran.txt")
+        prep_marker = os.path.join(self.proj.dir, "old-prepare-ran.txt")
+        with open(old_pre, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("#!/bin/sh\necho old-pre > \"%s\"\n" % pre_marker.replace("\\", "/"))
+        with open(old_prep, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write("#!/bin/sh\necho old-prepare > \"%s\"\n" % prep_marker.replace("\\", "/"))
+        r = run_lg(["install", "--root", self.proj.dir, "--no-elevate", "--no-acl", "--no-watch"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(hooks, "pre-commit.lineguard.bak")))
+        self.assertTrue(os.path.isfile(os.path.join(hooks, "prepare-commit-msg.lineguard.bak")))
+        write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
+        self.proj._git(["add", "ok.py"])
+        commit = self._commit("keep old prepare")
+        self.assertEqual(commit.returncode, 0, commit.stdout + commit.stderr)
+        self.assertTrue(os.path.isfile(pre_marker), "旧 pre-commit hook 应继续被调用")
+        self.assertTrue(os.path.isfile(prep_marker), "旧 prepare-commit-msg hook 应继续被调用")
+        lineguard.uninstall_hooks(self.proj.dir)
+        with open(old_pre, "r", encoding="utf-8") as fh:
+            self.assertIn("old-pre", fh.read())
+        with open(old_prep, "r", encoding="utf-8") as fh:
+            self.assertIn("old-prepare", fh.read())
+        self.assertFalse(os.path.exists(os.path.join(hooks, "pre-commit.lineguard.bak")))
+        self.assertFalse(os.path.exists(os.path.join(hooks, "prepare-commit-msg.lineguard.bak")))
+
     def test_nongit_install_skips_hook(self):
         proj = TempProject(git=False)
         self.addCleanup(proj.cleanup)

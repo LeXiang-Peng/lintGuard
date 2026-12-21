@@ -3,11 +3,13 @@
 """LineGuard Windows/安装辅助：路径校验、UAC、ACL、计划任务与后台 watch。"""
 from __future__ import annotations
 
-import ctypes, hashlib, os, subprocess, sys, threading
+import ctypes, hashlib, os, shutil, subprocess, sys, threading
 from ctypes import wintypes
 
 STATE_DIR = ".lineguard"
 OLD_HOOK_NAME = "pre-commit.lineguard.bak"
+HOOK_NAMES = ("pre-commit", "prepare-commit-msg")
+HOOK_MARK_PREFIX = "# LineGuard"
 _BG_PROCS = []
 
 def is_windows():
@@ -242,7 +244,7 @@ def reset_acl(path, recursive=True):
         args_il.append("/T")
     subprocess.run(["icacls"] + args_il, capture_output=True)
 
-def find_hook_path(root):
+def find_hooks_dir(root):
     if not _is_git_repo(root):
         return None
     proc = _run_git(root, ["rev-parse", "--git-path", "hooks"])
@@ -251,18 +253,101 @@ def find_hook_path(root):
     hooks = proc.stdout.decode("utf-8", "replace").strip()
     if not os.path.isabs(hooks):
         hooks = os.path.join(root, hooks)
-    return os.path.join(os.path.abspath(hooks), "pre-commit")
+    return os.path.abspath(hooks)
+
+def find_hook_path(root, name="pre-commit"):
+    hooks = find_hooks_dir(root)
+    return os.path.join(hooks, name) if hooks else None
+
+def hook_backup_name(hook_name):
+    return "%s.lineguard.bak" % hook_name
+
+def is_lineguard_hook(content):
+    return HOOK_MARK_PREFIX in (content or "")
+
+def _read_hook_text(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+def hook_script(root, hook_name, bak_name=None):
+    runner = self_argv()
+    quoted = " ".join('"%s"' % p.replace("\\", "/") for p in runner)
+    root_fwd = os.path.abspath(root).replace("\\", "/")
+    bak_name = bak_name or hook_backup_name(hook_name)
+    mark = "%s %s hook" % (HOOK_MARK_PREFIX, hook_name)
+    return (
+        "#!/bin/sh\n%s\nROOT=\"%s\"\n%s check --staged --root \"$ROOT\"\n"
+        "status=$?\nif [ $status -ne 0 ]; then\n  exit $status\nfi\n"
+        "HOOK_DIR=$(dirname \"$0\")\nOLD=\"$HOOK_DIR/%s\"\n"
+        "if [ -f \"$OLD\" ]; then\n  if [ -x \"$OLD\" ]; then\n    \"$OLD\" \"$@\"\n"
+        "  else\n    sh \"$OLD\" \"$@\"\n  fi\n  exit $?\nfi\nexit 0\n"
+    ) % (mark, root_fwd, quoted, bak_name)
+
+def install_one_hook(root, hooks_dir, hook_name):
+    hook = os.path.join(hooks_dir, hook_name)
+    bak_name = hook_backup_name(hook_name)
+    bak = os.path.join(hooks_dir, bak_name)
+    if os.path.isfile(hook):
+        existing = _read_hook_text(hook)
+        if not is_lineguard_hook(existing):
+            if not os.path.exists(bak):
+                shutil.copy2(hook, bak)
+                print("已备份旧 hook -> %s" % bak)
+            else:
+                print("检测到已有旧 hook 备份，保持不变: %s" % bak)
+        else:
+            print("检测到已安装的 LineGuard hook，将更新。")
+    with open(hook, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(hook_script(root, hook_name, bak_name))
+    try:
+        os.chmod(hook, 0o755)
+    except OSError:
+        pass
+    print("已安装 git %s hook: %s" % (hook_name, hook))
+    return hook
+
+def install_hook(root):
+    if not shutil.which("git"):
+        print("未找到 git，已跳过 git hook 安装。")
+        return "skipped"
+    if not _is_git_repo(root):
+        print("未检测到 git 仓库，已跳过 git hook 安装。")
+        return "skipped"
+    hooks_dir = find_hooks_dir(root)
+    if not hooks_dir:
+        print("未检测到 git hooks 目录，已跳过 git hook 安装。")
+        return "skipped"
+    os.makedirs(hooks_dir, exist_ok=True)
+    installed = [install_one_hook(root, hooks_dir, name) for name in HOOK_NAMES]
+    return installed[0]
+
+def uninstall_hooks(root):
+    hooks_dir = find_hooks_dir(root)
+    if not hooks_dir:
+        return
+    for name in HOOK_NAMES:
+        hook = os.path.join(hooks_dir, name)
+        if not os.path.isfile(hook) or not is_lineguard_hook(_read_hook_text(hook)):
+            continue
+        bak = os.path.join(hooks_dir, hook_backup_name(name))
+        os.remove(hook)
+        if os.path.isfile(bak):
+            shutil.move(bak, hook)
 
 def protected_paths(root):
     paths = [os.path.join(root, STATE_DIR), os.path.join(root, "LineGuard.exe")]
     if is_frozen():
         paths.append(os.path.abspath(sys.executable))
-    hook = find_hook_path(root)
-    if hook:
-        paths.append(hook)
-        bak = os.path.join(os.path.dirname(hook), OLD_HOOK_NAME)
-        if os.path.exists(bak):
-            paths.append(bak)
+    hooks_dir = find_hooks_dir(root)
+    if hooks_dir:
+        for name in HOOK_NAMES:
+            paths.append(os.path.join(hooks_dir, name))
+            bak = os.path.join(hooks_dir, hook_backup_name(name))
+            if os.path.exists(bak):
+                paths.append(bak)
     state = os.path.join(root, STATE_DIR)
     if os.path.isdir(state):
         for dirpath, _dirs, filenames in os.walk(state):

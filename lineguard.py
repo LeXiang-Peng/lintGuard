@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""LineGuard: 代码行数与规范 lint，支持一键安装、pre-commit 拦截与保存监听。"""
+"""LineGuard: 代码行数与规范 lint，支持一键安装、git hook 拦截与保存监听。"""
 from __future__ import annotations
 
 import argparse, datetime, os, re, shlex, shutil, subprocess, sys, time
@@ -21,6 +21,7 @@ from lineguard_win import (
     find_hook_path,
     format_violation_message,
     hide_own_console,
+    install_hook,
     is_admin,
     is_desktop_itself,
     is_drive_root,
@@ -38,10 +39,10 @@ from lineguard_win import (
     remove_startup_task,
     remove_startup_shortcut,
     reset_acl,
-    self_argv,
     shortcut_name,
     show_message_box,
     start_watch_process,
+    uninstall_hooks,
     validate_install_root,
     wait_change_notification,
     watch_log_path,
@@ -54,8 +55,6 @@ from lineguard_win import (
 VERSION = "1.0.0"
 CONFIG_NAME = ".lineguard.json"
 STATE_DIR = ".lineguard"
-HOOK_MARK = "# LineGuard pre-commit hook"
-OLD_HOOK_NAME = "pre-commit.lineguard.bak"
 DEFAULT_MAX_LINES = MAX_LINES_HARD_CAP
 WATCH_INTERVAL = 1.0
 DEFAULT_EXTENSIONS = list(INCLUDE_EXTENSIONS)
@@ -608,7 +607,7 @@ def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False, notify=Tr
     try:
         print("LineGuard watch: 监听 %s" % root)
         print("日志: %s" % log_path)
-        print("说明: 保存监听只检查并提示，不能阻止编辑器保存；提交拦截由 git pre-commit hook 完成。")
+        print("说明: 保存监听只检查并提示，不能阻止编辑器保存；提交拦截由 git pre-commit 与 prepare-commit-msg hook 完成。")
         issues, checked, env_error = _watch_run_check(root, cfg)
         _watch_after_check(root, issues, checked, notifier)
         notifier.wait_idle(1.0)
@@ -666,52 +665,6 @@ def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False, notify=Tr
             logfh.close()
         except Exception:
             pass
-
-def hook_script(root):
-    runner = self_argv()
-    quoted = " ".join('"%s"' % p.replace("\\", "/") for p in runner)
-    root_fwd = os.path.abspath(root).replace("\\", "/")
-    return (
-        "#!/bin/sh\n%s\nROOT=\"%s\"\n%s check --staged --root \"$ROOT\"\n"
-        "status=$?\nif [ $status -ne 0 ]; then\n  exit $status\nfi\n"
-        "HOOK_DIR=$(dirname \"$0\")\nOLD=\"$HOOK_DIR/%s\"\n"
-        "if [ -f \"$OLD\" ]; then\n  if [ -x \"$OLD\" ]; then\n    \"$OLD\" \"$@\"\n"
-        "  else\n    sh \"$OLD\" \"$@\"\n  fi\n  exit $?\nfi\nexit 0\n"
-    ) % (HOOK_MARK, root_fwd, quoted, OLD_HOOK_NAME)
-
-def install_hook(root):
-    if not shutil.which("git"):
-        print("未找到 git，已跳过 pre-commit hook 安装。")
-        return "skipped"
-    if not is_git_repo(root):
-        print("未检测到 git 仓库，已跳过 pre-commit hook 安装。")
-        return "skipped"
-    hook = find_hook_path(root)
-    hooks_dir = os.path.dirname(hook)
-    os.makedirs(hooks_dir, exist_ok=True)
-    bak = os.path.join(hooks_dir, OLD_HOOK_NAME)
-    if os.path.isfile(hook):
-        try:
-            with open(hook, "r", encoding="utf-8", errors="replace") as fh:
-                existing = fh.read()
-        except OSError:
-            existing = ""
-        if HOOK_MARK not in existing:
-            if not os.path.exists(bak):
-                shutil.copy2(hook, bak)
-                print("已备份旧 hook -> %s" % bak)
-            else:
-                print("检测到已有旧 hook 备份，保持不变: %s" % bak)
-        else:
-            print("检测到已安装的 LineGuard hook，将更新。")
-    with open(hook, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(hook_script(root))
-    try:
-        os.chmod(hook, 0o755)
-    except OSError:
-        pass
-    print("已安装 git pre-commit hook: %s" % hook)
-    return hook
 
 def ensure_state_dir(root):
     state = os.path.join(root, STATE_DIR)
@@ -814,18 +767,7 @@ def cmd_uninstall(root):
             pass
     kill_watch_instances(root)
     remove_startup_shortcut(root)
-    hook = find_hook_path(root)
-    if hook and os.path.isfile(hook):
-        try:
-            with open(hook, "r", encoding="utf-8", errors="replace") as fh:
-                content = fh.read()
-        except OSError:
-            content = ""
-        if HOOK_MARK in content:
-            bak = os.path.join(os.path.dirname(hook), OLD_HOOK_NAME)
-            os.remove(hook)
-            if os.path.isfile(bak):
-                shutil.move(bak, hook)
+    uninstall_hooks(root)
     cleanup_legacy_config(root)
     state = os.path.join(root, STATE_DIR)
     if os.path.isdir(state):

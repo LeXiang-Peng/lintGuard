@@ -21,7 +21,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 **LineGuard 的思路：不要把规范寄托在 Agent 的自觉上，而是把规范变成它会立刻撞上的失败条件。**
 
 - 保存时，`watch` 在后台立即检查并写入日志；隐藏模式下若存在活动用户会话会弹出可关闭的错误窗口，并在项目根目录追加带日期的错误日志。无用户会话时只写日期错误日志。
-- 提交时，`pre-commit` hook 检查暂存区；违规直接非零退出，提交被拦下。
+- 提交时，`pre-commit` 与 `prepare-commit-msg` hook 检查暂存区；违规直接非零退出，提交被拦下。普通 `git commit --no-verify` 仍会执行 `prepare-commit-msg`，因此也会被本地拦截。
 - 1000 行是**硬上限**，源码配置不能调高，只能在打包前调低或按需增删规则。
 - 人写代码和 Agent 写代码共用同一套规则：没有“Agent 例外”。
 
@@ -33,7 +33,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 
 - **一个文件就是安装器。** 不需要目标项目安装 Python，也不需要记命令。复制到项目根目录，以管理员身份运行即可。
 - **保存时后台监控。** `watch` 以 SYSTEM 系统级启动任务在开机后运行，未登录也监控；不显示黑窗口或控制台。Windows 下用目录变更事件驱动，空闲时不反复遍历项目。有活动用户会话时发现违规会弹出可关闭的错误窗口，监控不中断；无用户会话时只写项目根目录的 `lineguard-errors-YYYY-MM-DD.log`。停止、结束或卸载监控需要管理员权限。
-- **提交时拦得住。** `pre-commit` hook 检查**暂存区**内容；文件超限或违反规则时直接以非零退出码阻止提交。
+- **提交时拦得住。** `pre-commit` 与 `prepare-commit-msg` hook 检查**暂存区**内容；文件超限或违反规则时直接以非零退出码阻止提交。普通 `git commit --no-verify` 会跳过 `pre-commit`/`commit-msg`，但仍执行 `prepare-commit-msg`，因此同样会被拦下。
 - **规则能扩展。** 内置规则可开关；支持逐行正则规则和任意外部命令。修改这些规则需要改 `lineguard_config.py` 并重新打包。
 - **安装后不易误删。** 核心文件通过管理员 ACL 与 Windows 高完整性标签保护；普通权限不能删除或改写，管理员可以卸载。
 - **默认值明确。** 1000 行是硬上限，源码配置不能调高；可以在打包前调低，或按需增删检查范围。
@@ -49,7 +49,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 安装器会自动完成：
 
 - 使用打包进 exe 的源码配置，不读取、不生成 `.lineguard.json`；若发现旧版配置文件会先重置 ACL 再删除
-- 安装 git `pre-commit` hook（已有 hook 会备份并继续调用）
+- 安装 git `pre-commit` 与 `prepare-commit-msg` hook（已有 hook 会分别备份为 `*.lineguard.bak` 并在检查通过后继续调用）
 - 启动保存监听并创建最高权限的 Windows 开机自启/系统级启动任务（AtStartup，SYSTEM；开机未登录也监控）
 - 设置 ACL 与高完整性保护
 
@@ -76,7 +76,7 @@ LineGuard: 通过（检查 1 个文件）
 ## 给 Agent 的使用方式
 
 1. 安装后，Agent 修改或保存文件时查看 watch 日志（`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`）和项目根目录的 `lineguard-errors-YYYY-MM-DD.log`；隐藏后台发现违规时，有活动用户会话还会弹出可关闭的错误窗口，无用户会话时只写日期错误日志。也可以直接运行 `LineGuard.exe check` 获取即时反馈。
-2. Agent 提交前由 `pre-commit` hook 强制验证；失败输出就是下一轮修复的指令。
+2. Agent 提交前由 `pre-commit` 与 `prepare-commit-msg` hook 强制验证；失败输出就是下一轮修复的指令。普通 `--no-verify` 不能跳过本地检查。
 3. 对 Agent 明确三条纪律：**不得绕过 hook、不得删除保护文件、不得调高 1000 行上限**。
 
 核心规则写在工具里，不写在提示词里；Agent 可以换，规则不会换。
@@ -89,7 +89,7 @@ LineGuard: 通过（检查 1 个文件）
 | 内置规范 | git 冲突标记、行尾空白、文件末尾缺少换行（空文件除外） |
 | 暂存区检查 | `check --staged` 使用 git index 内容，避免工作区已改短但暂存区仍超限 |
 | 保存监听 | 开机自启/系统级启动任务（AtStartup，SYSTEM）；开机未登录也监控。后台隐藏运行，无窗口。Windows 下事件驱动监听保存，空闲不遍历项目；有活动用户会话时违规弹窗可关闭，并始终追加根目录日期错误日志。停止/结束/卸载需管理员 |
-| 提交拦截 | git pre-commit hook 在违规时返回非零退出码 |
+| 提交拦截 | git `pre-commit` 与 `prepare-commit-msg` hook 在违规时返回非零退出码；普通 `--no-verify` 仍会被后者拦截 |
 | 规则扩展 | 打包前在 `lineguard_config.py` 中设置 `rules`、`regex_rules`、`external_commands` |
 | 可复现安装 | 无参数 exe 自动安装；`--no-elevate`/`--no-acl` 等隐藏开关用于测试 |
 | 管理员卸载 | `LineGuard.exe uninstall` 清理 hook、旧版配置文件、监听、开机自启/系统级启动任务（AtStartup，SYSTEM）和 ACL |
@@ -209,7 +209,7 @@ LineGuard.exe uninstall
 - 安装路径限制：桌面目录本身（含 OneDrive 重定向桌面）、盘符根目录、UNC 共享根目录会被拒绝；桌面下/磁盘下的子文件夹允许。
 - 不是 git 仓库时，安装会跳过 hook 并提示，不会执行 `git init`。
 - 安装不读取、不生成 `.lineguard.json`。若发现旧版该文件，会先重置 ACL 再删除，并打印已清理。源码配置非法（例如非法正则）时返回退出码 2。
-- 安装后核心文件（`LineGuard.exe`、git hook、`.lineguard\`）受管理员 ACL 与高完整性标签保护；普通权限不能删除或改写，管理员可以删除/卸载。`.lineguard` 状态目录（`watch.pid` / `README.txt`）保持不变。
+- 安装后核心文件（`LineGuard.exe`、`pre-commit` / `prepare-commit-msg` hook 及其 `.lineguard.bak` 备份、`.lineguard\`）受管理员 ACL 与高完整性标签保护；普通权限不能删除或改写，管理员可以删除/卸载。`.lineguard` 状态目录（`watch.pid` / `README.txt`）保持不变。
 - 保存监听运行日志：`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`。
 - 违规错误日志：仅在 watch 发现违规时，于**项目根目录**追加 `lineguard-errors-YYYY-MM-DD.log`（本地日期）。内容含时间戳、问题列表和检查文件数；无违规时不创建该文件。它与上面的用户运行日志不是同一个文件。`.log` 不在默认代码扩展名内，不参与 lint。
 
@@ -221,14 +221,15 @@ LineGuard.exe uninstall
 LineGuard.exe uninstall
 ```
 
-卸载需要管理员权限。卸载会恢复 ACL、先停止再删除开机自启/系统级启动任务（AtStartup，SYSTEM）、停止 watch、删除旧启动快捷方式和 `.lineguard` 状态，并恢复旧的 pre-commit hook。停止或结束监控同样需要管理员权限。若仍有残留，可按 README 中的 `icacls` 步骤重置后删除。
+卸载需要管理员权限。卸载会恢复 ACL、先停止再删除开机自启/系统级启动任务（AtStartup，SYSTEM）、停止 watch、删除旧启动快捷方式和 `.lineguard` 状态，并恢复旧的 `pre-commit` 与 `prepare-commit-msg` hook。停止或结束监控同样需要管理员权限。若仍有残留，可按 README 中的 `icacls` 步骤重置后删除。
 
 ## 边界与限制
 
 - **保存监听不能阻止编辑器保存。** 它是保存后的自动检查提示；真正硬拦截发生在 `git commit` 时。VS Code 的 `onWillSaveTextDocument` API 也不能取消保存。隐藏模式下的违规弹窗可以关闭，关闭后监控继续运行。
 - **开机自启/系统级启动任务（AtStartup，SYSTEM）在未登录时也会监控。** 系统开机后即以 SYSTEM 启动 watch。无活动用户会话时只写日期错误日志；有活动用户会话时才会弹窗。
 - **仅支持 Windows。** 安装器依赖 Windows UAC、`icacls` 与高完整性标签。
-- **提交拦截依赖 git。** 非 git 项目只安装 watch，不安装 hook。
+- **提交拦截依赖 git。** 非 git 项目只安装 watch，不安装 hook。普通 `git commit --no-verify` 会跳过 `pre-commit` 与 `commit-msg`，但 **仍会执行 `prepare-commit-msg`**；该 hook 非零退出会中止提交，因此常规 `--no-verify` 不能绕过本地 lint。
+- **本地 hook 不是绝对安全边界。** 修改 `core.hooksPath`、改用 plumbing 命令（如 `git commit-tree`）、在未安装 LineGuard 的机器上提交，或走服务端/网页提交，仍可能绕过本地检查。最终门禁建议使用 GitHub Actions 与分支保护，在合并前强制跑同样的检查。
 - **exe 未签名。** Windows SmartScreen 可能提示未知发布者；可自行从源码构建。
 - **打包后不能改配置。** 规则固化在 exe 内；修改需编辑 `lineguard_config.py` 并重新打包。
 
@@ -286,6 +287,7 @@ lineguard/
 - 扩展名/排除目录、包含目录、排除优先、非法包含/排除路径、非法源码配置
 - `--staged` 暂存区检查
 - 临时 git 仓库的 hook 安装、提交阻断、旧 hook 保留
+- `git commit --no-verify` 超限被阻止、正常提交成功、旧 `prepare-commit-msg` hook 保留，以及卸载后恢复两个 hook
 - 安装路径限制
 - watch 手动与自动启动、后台 `--hidden`、PID 与日志（测试使用 `--no-elevate`，不弹 UAC）
 - 事件驱动 watch 仍能检测保存；违规时写入根目录日期错误日志，无违规不生成
