@@ -25,12 +25,17 @@ EXCLUDE_DIRS = (
 # 空列表表示扫描整个项目；非空时只扫描这些相对项目根目录的文件夹及其子目录。
 INCLUDE_DIRS = []
 
+# 默认开启：监控中的代码文件被改成不同扩展名时，watch 会按 inode 恢复原路径。
+# 关闭后需改本文件并重新打包；管理员也可停止/卸载监控后再改扩展名。
+PROTECT_EXTENSION_RENAME = True
+
 CONFIG = {
     "max_lines": 1000,
     "include_extensions": list(INCLUDE_EXTENSIONS),
     "include_dirs": list(INCLUDE_DIRS),
     "exclude_dirs": list(EXCLUDE_DIRS),
     "exclude_files": [".lineguard.json"],
+    "protect_extension_rename": bool(PROTECT_EXTENSION_RENAME),
     "rules": {
         "max_lines": True,
         "conflict_markers": True,

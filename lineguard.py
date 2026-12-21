@@ -5,7 +5,11 @@ from __future__ import annotations
 
 import argparse, datetime, os, re, shlex, shutil, subprocess, sys, time
 
-from lineguard_config import CONFIG, EXCLUDE_DIRS, INCLUDE_DIRS, INCLUDE_EXTENSIONS, MAX_LINES_HARD_CAP
+from lineguard_config import (
+    CONFIG, EXCLUDE_DIRS, INCLUDE_DIRS, INCLUDE_EXTENSIONS, MAX_LINES_HARD_CAP,
+    PROTECT_EXTENSION_RENAME,
+)
+from lineguard_protect import restore_extension_renames, snapshot_meta
 from lineguard_win import (
     GuardError,
     ViolationNotifier,
@@ -109,6 +113,7 @@ def _fallback_config():
         "include_dirs": list(DEFAULT_INCLUDE_DIRS),
         "exclude_dirs": list(DEFAULT_EXCLUDE_DIRS),
         "exclude_files": [CONFIG_NAME],
+        "protect_extension_rename": bool(PROTECT_EXTENSION_RENAME),
         "rules": {k: True for k in BUILTIN_RULE_KEYS},
         "regex_rules": [],
         "external_commands": [],
@@ -140,6 +145,8 @@ def merge_config(raw):
         else:
             cfg[key] = [normalize_rel_dir(x, key) for x in cfg[key]]
     cfg["include_extensions"] = [_norm_ext(e) for e in cfg["include_extensions"]]
+    if "protect_extension_rename" in raw:
+        cfg["protect_extension_rename"] = bool(raw["protect_extension_rename"])
     if "rules" in raw:
         if not isinstance(raw["rules"], dict):
             raise GuardError("rules 必须是对象")
@@ -512,11 +519,10 @@ def cmd_check(root, staged=False, files=None):
 def snapshot_files(root, cfg):
     snap = {}
     for full, rel in iter_project_files(root, cfg):
-        try:
-            st = os.stat(full)
-        except OSError:
+        meta = snapshot_meta(full)
+        if meta is None:
             continue
-        snap[rel] = (st.st_mtime_ns, st.st_size)
+        snap[rel] = meta
     return snap
 
 class _Tee(object):
@@ -645,13 +651,26 @@ def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False, notify=Tr
                     eprint("配置错误: %s" % exc)
                     continue
                 now = snapshot_files(root, cfg)
+                ext_issues = restore_extension_renames(
+                    root, cfg, prev, issue_cls=Issue, now_snap=now)
+                if ext_issues:
+                    now = snapshot_files(root, cfg)
                 changed = [os.path.join(root, rel.replace("/", os.sep))
                            for rel, meta in now.items() if prev.get(rel) != meta]
                 prev = now
-                if not changed:
+                if not changed and not ext_issues:
                     continue
-                print("LineGuard watch: 检测到 %d 个文件变更" % len(changed), flush=True)
-                issues, checked, env_error = _watch_run_check(root, cfg, files=changed)
+                if ext_issues:
+                    print("LineGuard watch: 检测到 %d 个扩展名变更" % len(ext_issues), flush=True)
+                    for issue in ext_issues:
+                        print("FAIL %s" % issue.path)
+                        print(issue.format())
+                if changed:
+                    print("LineGuard watch: 检测到 %d 个文件变更" % len(changed), flush=True)
+                    issues, checked, env_error = _watch_run_check(root, cfg, files=changed)
+                else:
+                    issues, checked, env_error = [], [], False
+                issues = list(ext_issues) + list(issues)
                 _watch_after_check(root, issues, checked, notifier)
                 notifier.wait_idle(0.2)
         except KeyboardInterrupt:

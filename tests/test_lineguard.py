@@ -213,6 +213,8 @@ class LineGuardUnitTests(unittest.TestCase):
         self.assertEqual(cfg["include_dirs"], [])
         self.assertIn("node_modules", cfg["exclude_dirs"])
         self.assertTrue(cfg["rules"]["max_lines"])
+        self.assertTrue(cfg["protect_extension_rename"])
+        self.assertTrue(lineguard.PROTECT_EXTENSION_RENAME)
         write(os.path.join(self.proj.dir, "ok.py"), lines_file(1000), newline=False)
         r = run_lg(["check", "--root", self.proj.dir])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
