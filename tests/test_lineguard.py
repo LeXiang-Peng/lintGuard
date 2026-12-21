@@ -5,6 +5,7 @@ import copy
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,10 @@ import threading
 import time
 import unittest
 from io import StringIO
+
+ERROR_LOG_RE = re.compile(
+    r"^lineguard-errors-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}\.log$")
+ERROR_STAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}")
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SRC = os.path.join(ROOT, "lineguard.py")
@@ -355,6 +360,20 @@ class LineGuardUnitTests(unittest.TestCase):
         self.assertEqual(code, 1, text)
         self.assertIn("pkg/b.py", text)
 
+    def test_error_log_name_and_body_use_milliseconds(self):
+        now = datetime.datetime(2026, 12, 21, 8, 9, 10, 123456)
+        name = lineguard.error_log_name(now)
+        self.assertEqual(name, "lineguard-errors-2026-12-21_08-09-10-123.log")
+        self.assertEqual(os.path.basename(lineguard.error_log_path(self.proj.dir, now)), name)
+        issue = lineguard.Issue("bad.py", "max_lines", "实际 1001 行，上限 1000 行")
+        path = lineguard.append_error_log(self.proj.dir, [issue], ["bad.py"], now=now)
+        self.assertEqual(os.path.basename(path), name)
+        with open(path, "r", encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIn("======== 2026-12-21 08:09:10.123 ========", content)
+        self.assertIn("bad.py", content)
+        self.assertIn("max_lines", content)
+
     def test_invalid_include_exclude_paths(self):
         cases = (
             ("include_dirs", ["C:\\Windows"]),
@@ -696,24 +715,21 @@ class LineGuardWatchTests(unittest.TestCase):
         self.assertIsInstance(lineguard.console_is_independent(), bool)
 
     def _error_logs(self):
-        prefix = "lineguard-errors-"
-        return [name for name in os.listdir(self.proj.dir)
-                if name.startswith(prefix) and name.endswith(".log")]
+        return [name for name in os.listdir(self.proj.dir) if ERROR_LOG_RE.match(name)]
 
     def test_watch_once_writes_dated_error_log(self):
         write(os.path.join(self.proj.dir, "bad.py"), lines_file(1001), newline=False)
         r = run_lg(["watch", "--root", self.proj.dir, "--once", "--hidden",
                     "--no-elevate", "--no-notify"])
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        today = datetime.date.today().strftime("%Y-%m-%d")
-        log_name = "lineguard-errors-%s.log" % today
+        logs = self._error_logs()
+        self.assertEqual(len(logs), 1, logs)
+        log_name = logs[0]
         log_path = os.path.join(self.proj.dir, log_name)
         self.assertTrue(os.path.isfile(log_path), log_path)
-        self.assertEqual(self._error_logs(), [log_name])
         with open(log_path, "r", encoding="utf-8") as fh:
             content = fh.read()
-        self.assertIn(today, content)
-        self.assertRegex(content, r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+        self.assertRegex(content, ERROR_STAMP_RE)
         self.assertIn("检查文件数:", content)
         self.assertIn("bad.py", content)
         self.assertIn("max_lines", content)
@@ -776,18 +792,20 @@ class LineGuardWatchTests(unittest.TestCase):
         write(os.path.join(self.proj.dir, "ok.py"), lines_file(1001), newline=False)
         deadline = time.time() + 8
         hit = False
-        today = datetime.date.today().strftime("%Y-%m-%d")
-        log_path = os.path.join(self.proj.dir, "lineguard-errors-%s.log" % today)
+        log_path = None
         while time.time() < deadline:
             text = "".join(buf)
-            if ("max_lines" in text or "1001" in text) and os.path.isfile(log_path):
+            logs = self._error_logs()
+            if ("max_lines" in text or "1001" in text) and logs:
+                log_path = os.path.join(self.proj.dir, logs[0])
                 hit = True
                 break
             time.sleep(0.2)
         _stop()
-        self.assertTrue(hit, "事件驱动 watch 未报告超限或未写日期日志:\n" + "".join(buf))
+        self.assertTrue(hit, "事件驱动 watch 未报告超限或未写毫秒日志:\n" + "".join(buf))
         with open(log_path, "r", encoding="utf-8") as fh:
             content = fh.read()
+        self.assertRegex(content, ERROR_STAMP_RE)
         self.assertIn("检查文件数:", content)
         self.assertIn("max_lines", content)
 

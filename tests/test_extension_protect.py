@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-import datetime
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +10,10 @@ import tempfile
 import threading
 import time
 import unittest
+
+ERROR_LOG_RE = re.compile(
+    r"^lineguard-errors-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}\.log$")
+ERROR_STAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}")
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SRC = os.path.join(ROOT, "lineguard.py")
@@ -190,21 +194,22 @@ class ExtensionProtectTests(unittest.TestCase):
         time.sleep(1.2)
         os.rename(src, dst)
         deadline = time.time() + 8
-        today = datetime.date.today().strftime("%Y-%m-%d")
-        log_path = os.path.join(self.proj.dir, "lineguard-errors-%s.log" % today)
+        log_path = None
         hit = False
         while time.time() < deadline:
             restored = os.path.isfile(src) and not os.path.exists(dst)
-            logged = os.path.isfile(log_path)
+            logs = [name for name in os.listdir(self.proj.dir) if ERROR_LOG_RE.match(name)]
             text = "".join(buf)
-            if restored and logged and "extension_change" in text:
+            if restored and logs and "extension_change" in text:
+                log_path = os.path.join(self.proj.dir, logs[0])
                 hit = True
                 break
             time.sleep(0.2)
         _stop()
-        self.assertTrue(hit, "watch 未恢复扩展名或未写日期日志:\n" + "".join(buf))
+        self.assertTrue(hit, "watch 未恢复扩展名或未写毫秒日志:\n" + "".join(buf))
         with open(log_path, "r", encoding="utf-8") as fh:
             content = fh.read()
+        self.assertRegex(content, ERROR_STAMP_RE)
         self.assertIn("extension_change", content)
         self.assertIn("watchme.py -> watchme.txt", content)
         self.assertIn("管理员可停止/卸载监控后修改", content)

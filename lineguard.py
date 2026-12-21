@@ -545,18 +545,24 @@ class _Tee(object):
             try: stream.flush()
             except Exception: pass
 
-def error_log_name(day=None):
-    day = day or datetime.date.today()
-    return "lineguard-errors-%s.log" % day.strftime("%Y-%m-%d")
+def _error_log_now(now=None):
+    return now if now is not None else datetime.datetime.now()
 
 
-def error_log_path(root, day=None):
-    return os.path.join(os.path.abspath(root), error_log_name(day))
+def error_log_name(now=None):
+    now = _error_log_now(now)
+    return "lineguard-errors-%s-%03d.log" % (
+        now.strftime("%Y-%m-%d_%H-%M-%S"), now.microsecond // 1000)
 
 
-def append_error_log(root, issues, checked):
-    path = error_log_path(root)
-    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+def error_log_path(root, now=None):
+    return os.path.join(os.path.abspath(root), error_log_name(now))
+
+
+def append_error_log(root, issues, checked, now=None):
+    now = _error_log_now(now)
+    path = error_log_path(root, now)
+    stamp = "%s.%03d" % (now.strftime("%Y-%m-%d %H:%M:%S"), now.microsecond // 1000)
     lines = [
         "======== %s ========" % stamp,
         "项目: %s" % os.path.abspath(root),

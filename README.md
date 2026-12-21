@@ -20,7 +20,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 
 **LineGuard 的思路：不要把规范寄托在 Agent 的自觉上，而是把规范变成它会立刻撞上的失败条件。**
 
-- 保存时，`watch` 在后台立即检查并写入日志；隐藏模式下若存在活动用户会话会弹出可关闭的错误窗口，并在项目根目录追加带日期的错误日志。无用户会话时只写日期错误日志。
+- 保存时，`watch` 在后台立即检查并写入日志；隐藏模式下若存在活动用户会话会弹出可关闭的错误窗口，并在项目根目录写入精确到毫秒的错误日志。无用户会话时只写毫秒错误日志。
 - 提交时，`pre-commit` 与 `prepare-commit-msg` hook 检查暂存区；违规直接非零退出，提交被拦下。普通 `git commit --no-verify` 仍会执行 `prepare-commit-msg`，因此也会被本地拦截。
 - 1000 行是**硬上限**，源码配置不能调高，只能在打包前调低或按需增删规则。
 - 人写代码和 Agent 写代码共用同一套规则：没有“Agent 例外”。
@@ -32,7 +32,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 ## 核心特性
 
 - **一个文件就是安装器。** 不需要目标项目安装 Python，也不需要记命令。复制到项目根目录，以管理员身份运行即可。
-- **保存时后台监控。** `watch` 以 SYSTEM 系统级启动任务在开机后运行，未登录也监控；不显示黑窗口或控制台。Windows 下用目录变更事件驱动，空闲时不反复遍历项目。有活动用户会话时发现违规会弹出可关闭的错误窗口，监控不中断；无用户会话时只写项目根目录的 `lineguard-errors-YYYY-MM-DD.log`。停止、结束或卸载监控需要管理员权限。
+- **保存时后台监控。** `watch` 以 SYSTEM 系统级启动任务在开机后运行，未登录也监控；不显示黑窗口或控制台。Windows 下用目录变更事件驱动，空闲时不反复遍历项目。有活动用户会话时发现违规会弹出可关闭的错误窗口，监控不中断；无用户会话时只写项目根目录的 `lineguard-errors-YYYY-MM-DD_HH-MM-SS-mmm.log`（本地时间，精确到毫秒）。停止、结束或卸载监控需要管理员权限。
 - **扩展名保护默认开启。** 监控中的代码文件不能随意改成其他扩展名；`watch` 按 inode 发现后会恢复原路径。确需修改时，须最高管理员同意：停止或卸载监控后再改，或改源码配置 `PROTECT_EXTENSION_RENAME` 并重新打包。
 - **提交时拦得住。** `pre-commit` 与 `prepare-commit-msg` hook 检查**暂存区**内容；文件超限或违反规则时直接以非零退出码阻止提交。普通 `git commit --no-verify` 会跳过 `pre-commit`/`commit-msg`，但仍执行 `prepare-commit-msg`，因此同样会被拦下。
 - **规则能扩展。** 内置规则可开关；支持逐行正则规则和任意外部命令。修改这些规则需要改 `lineguard_config.py` 并重新打包。
@@ -76,7 +76,7 @@ LineGuard: 通过（检查 1 个文件）
 
 ## 给 Agent 的使用方式
 
-1. 安装后，Agent 修改或保存文件时查看 watch 日志（`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`）和项目根目录的 `lineguard-errors-YYYY-MM-DD.log`；隐藏后台发现违规时，有活动用户会话还会弹出可关闭的错误窗口，无用户会话时只写日期错误日志。也可以直接运行 `LineGuard.exe check` 获取即时反馈。
+1. 安装后，Agent 修改或保存文件时查看 watch 日志（`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`）和项目根目录的 `lineguard-errors-YYYY-MM-DD_HH-MM-SS-mmm.log`（文件名与正文时间戳均精确到毫秒）；隐藏后台发现违规时，有活动用户会话还会弹出可关闭的错误窗口，无用户会话时只写毫秒错误日志。也可以直接运行 `LineGuard.exe check` 获取即时反馈。
 2. Agent 提交前由 `pre-commit` 与 `prepare-commit-msg` hook 强制验证；失败输出就是下一轮修复的指令。普通 `--no-verify` 不能跳过本地检查。
 3. 对 Agent 明确三条纪律：**不得绕过 hook、不得删除保护文件、不得调高 1000 行上限**。
 
@@ -89,7 +89,7 @@ LineGuard: 通过（检查 1 个文件）
 | 1000 行硬上限 | 默认 1000 行通过，1001 行失败；源码配置不能调高超过 1000 |
 | 内置规范 | git 冲突标记、行尾空白、文件末尾缺少换行（空文件除外） |
 | 暂存区检查 | `check --staged` 使用 git index 内容，避免工作区已改短但暂存区仍超限 |
-| 保存监听 | 开机自启/系统级启动任务（AtStartup，SYSTEM）；开机未登录也监控。后台隐藏运行，无窗口。Windows 下事件驱动监听保存，空闲不遍历项目；有活动用户会话时违规弹窗可关闭，并始终追加根目录日期错误日志。已有监听时拒绝再启动，须管理员先 `stop`。停止/结束/卸载需管理员 |
+| 保存监听 | 开机自启/系统级启动任务（AtStartup，SYSTEM）；开机未登录也监控。后台隐藏运行，无窗口。Windows 下事件驱动监听保存，空闲不遍历项目；有活动用户会话时违规弹窗可关闭，并始终写入根目录毫秒错误日志。已有监听时拒绝再启动，须管理员先 `stop`。停止/结束/卸载需管理员 |
 | 扩展名保护 | 默认开启。监控代码文件被改成不同扩展名时，按 inode 自动恢复原路径；原路径已被占用则不覆盖，只记录问题。同扩展名重命名允许。关闭需改 `PROTECT_EXTENSION_RENAME` 并重新打包 |
 | 提交拦截 | git `pre-commit` 与 `prepare-commit-msg` hook 在违规时返回非零退出码；普通 `--no-verify` 仍会被后者拦截 |
 | 规则扩展 | 打包前在 `lineguard_config.py` 中设置 `rules`、`regex_rules`、`external_commands` |
@@ -128,7 +128,7 @@ CONFIG = {
 
 ### 扩展名保护
 
-默认开启（`PROTECT_EXTENSION_RENAME = True`，对应 `CONFIG["protect_extension_rename"]`）。`watch` 快照保存监控代码文件的 `(st_dev, st_ino)`。目录变更事件到达后，若上一快照中的代码文件 inode 出现在同一项目内、扩展名不同的路径上（包括改成非代码扩展名），会把该文件 rename 回原路径，并写入 `extension_change` 问题到根目录日期错误日志，同时走现有可关闭通知。日志会写明 `old -> new`，以及“管理员可停止/卸载监控后修改”。
+默认开启（`PROTECT_EXTENSION_RENAME = True`，对应 `CONFIG["protect_extension_rename"]`）。`watch` 快照保存监控代码文件的 `(st_dev, st_ino)`。目录变更事件到达后，若上一快照中的代码文件 inode 出现在同一项目内、扩展名不同的路径上（包括改成非代码扩展名），会把该文件 rename 回原路径，并写入 `extension_change` 问题到根目录毫秒错误日志，同时走现有可关闭通知。日志会写明 `old -> new`，以及“管理员可停止/卸载监控后修改”。
 
 - **管理员同意方式：** 以管理员停止或卸载监控后再改扩展名；或把源码中的 `PROTECT_EXTENSION_RENAME` 设为 `False` 后重新打包。打包后的 exe 不能在运行时改这个开关。
 - **原路径占用时不覆盖。** 若原路径已经存在，只记录问题，不覆盖现有文件。
@@ -218,7 +218,7 @@ LineGuard.exe uninstall
 - 安装器需要以管理员身份运行（右键“以管理员身份运行”或双击后允许 UAC 提权）；取消 UAC 会报错退出。
 - `watch` 需要管理员权限。非管理员运行 `watch` 时会请求 UAC 并以管理员重新启动；取消 UAC 会报错退出。`--once` 会等待提权后的进程并返回其退出码。
 - 安装后与开机自启/系统级启动任务（AtStartup，SYSTEM）的 `watch` 使用 `--hidden`，在后台隐藏运行，不显示黑窗口或任何控制台窗口。手动前台运行 `watch`（不带 `--hidden`）仍可在当前控制台调试，违规信息输出到控制台。
-- 隐藏后台模式发现违规时，用独立线程提示：有活动用户会话时弹出标题为 `LineGuard` 的错误窗口，内容包括项目根目录、前几条 FAIL 摘要和错误日志路径；点击“确定”即可关闭。SYSTEM 在会话 0 运行时，弹窗发送到当前活动控制台会话。无用户会话时跳过弹窗，只写日期错误日志。弹窗不阻塞监控主循环，同一批错误不会重复弹出，错误内容变化后会再次提示。测试或自动场景可用隐藏开关 `--no-notify` 关闭弹窗。
+- 隐藏后台模式发现违规时，用独立线程提示：有活动用户会话时弹出标题为 `LineGuard` 的错误窗口，内容包括项目根目录、前几条 FAIL 摘要和错误日志路径；点击“确定”即可关闭。SYSTEM 在会话 0 运行时，弹窗发送到当前活动控制台会话。无用户会话时跳过弹窗，只写毫秒错误日志。弹窗不阻塞监控主循环，同一批错误不会重复弹出，错误内容变化后会再次提示。测试或自动场景可用隐藏开关 `--no-notify` 关闭弹窗。
 - Windows 下 `watch` 使用目录变更通知等待文件新增、改名、大小或最后写入变化，只在真正变化后扫描并检查；空闲时不按间隔遍历项目。非 Windows 或系统 API 失败时回退为轮询。`--interval` 用于回退轮询和变更后的短暂合并等待。
 - 停止监听请运行 `LineGuard.exe stop`。`stop` 只结束当前 watch 进程和正在运行的 SYSTEM 任务实例，删除 `watch.pid`，不卸载 hooks、ACL、任务注册或配置；下次开机任务仍会启动。彻底移除请用 `uninstall`。
 - 停止、结束（`Stop-Process` / 结束进程）或卸载监控需要管理员权限。非管理员运行 `stop` 会自动请求 UAC。
@@ -229,7 +229,7 @@ LineGuard.exe uninstall
 - 安装不读取、不生成 `.lineguard.json`。若发现旧版该文件，会先重置 ACL 再删除，并打印已清理。源码配置非法（例如非法正则）时返回退出码 2。
 - 安装后核心文件（`LineGuard.exe`、`pre-commit` / `prepare-commit-msg` hook 及其 `.lineguard.bak` 备份、`.lineguard\`）受管理员 ACL 与高完整性标签保护；普通权限不能删除或改写，管理员可以删除/卸载。`.lineguard` 状态目录（`watch.pid` / `README.txt`）保持不变。
 - 保存监听运行日志：`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`。
-- 违规错误日志：仅在 watch 发现违规时，于**项目根目录**追加 `lineguard-errors-YYYY-MM-DD.log`（本地日期）。内容含时间戳、问题列表和检查文件数；无违规时不创建该文件。它与上面的用户运行日志不是同一个文件。`.log` 不在默认代码扩展名内，不参与 lint。
+- 违规错误日志：仅在 watch 发现违规时，于**项目根目录**写入 `lineguard-errors-YYYY-MM-DD_HH-MM-SS-mmm.log`（本地时间，精确到毫秒；文件名不含冒号，Windows 合法）。每次违规用当前时间生成文件名；正文时间戳为 `YYYY-MM-DD HH:MM:SS.mmm`，并含问题列表和检查文件数。无违规时不创建该文件。它与上面的用户运行日志不是同一个文件。`.log` 不在默认代码扩展名内，不参与 lint。
 
 ### 停止监听
 
@@ -256,7 +256,7 @@ LineGuard.exe uninstall
 
 - **保存监听不能阻止编辑器保存。** 它是保存后的自动检查提示；真正硬拦截发生在 `git commit` 时。VS Code 的 `onWillSaveTextDocument` API 也不能取消保存。隐藏模式下的违规弹窗可以关闭，关闭后监控继续运行。
 - **扩展名保护是保存后的本地恢复，不是绝对安全边界。** 监控运行期间会把代码文件从不同扩展名恢复回原路径；原路径占用时不覆盖。停止/卸载监控后即可修改。inode 不可用、跨盘移动或监控未运行时无法恢复。
-- **开机自启/系统级启动任务（AtStartup，SYSTEM）在未登录时也会监控。** 系统开机后即以 SYSTEM 启动 watch。无活动用户会话时只写日期错误日志；有活动用户会话时才会弹窗。
+- **开机自启/系统级启动任务（AtStartup，SYSTEM）在未登录时也会监控。** 系统开机后即以 SYSTEM 启动 watch。无活动用户会话时只写毫秒错误日志；有活动用户会话时才会弹窗。
 - **仅支持 Windows。** 安装器依赖 Windows UAC、`icacls` 与高完整性标签。
 - **提交拦截依赖 git。** 非 git 项目只安装 watch，不安装 hook。普通 `git commit --no-verify` 会跳过 `pre-commit` 与 `commit-msg`，但 **仍会执行 `prepare-commit-msg`**；该 hook 非零退出会中止提交，因此常规 `--no-verify` 不能绕过本地 lint。
 - **本地 hook 不是绝对安全边界。** 修改 `core.hooksPath`、改用 plumbing 命令（如 `git commit-tree`）、在未安装 LineGuard 的机器上提交，或走服务端/网页提交，仍可能绕过本地检查。最终门禁建议使用 GitHub Actions 与分支保护，在合并前强制跑同样的检查。
@@ -324,11 +324,11 @@ lineguard/
 - `git commit --no-verify` 超限被阻止、正常提交成功、旧 `prepare-commit-msg` hook 保留，以及卸载后恢复两个 hook
 - 安装路径限制
 - watch 手动与自动启动、后台 `--hidden`、PID 与日志（测试使用 `--no-elevate`，不弹 UAC）
-- 事件驱动 watch 仍能检测保存；违规时写入根目录日期错误日志，无违规不生成
+- 事件驱动 watch 仍能检测保存；违规时写入根目录毫秒错误日志（文件名与正文精确到毫秒），无违规不生成
 - 隐藏模式违规通知去重、不阻塞主循环；`--no-notify` 关闭弹窗（测试不弹真实 MessageBox）
 - 开机自启/系统级启动任务名稳定可查，任务参数含 AtStartup、SYSTEM、Highest 与 `--hidden`
 - 会话 0 通知走活动控制台会话；无用户会话时跳过弹窗且不崩溃；会话大于 0 仍用 MessageBox
-- 扩展名保护：真实临时文件 rename 后按 inode 恢复；同扩展名重命名允许；原路径占用不覆盖；`protect_extension_rename` 关闭不恢复；watch 集成写入日期错误日志（`--no-elevate --no-notify`）
+- 扩展名保护：真实临时文件 rename 后按 inode 恢复；同扩展名重命名允许；原路径占用不覆盖；`protect_extension_rename` 关闭不恢复；watch 集成写入毫秒错误日志（`--no-elevate --no-notify`）
 - 已有监听时 install/`watch` 拒绝启动且旧进程仍存活；`stop --no-elevate` 后旧 watch 消失，再次 install 成功；`--once` 可与现有监听并存且不覆盖 `watch.pid`；`stop` 幂等
 
 ## Contributing
