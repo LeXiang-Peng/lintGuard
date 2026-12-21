@@ -42,10 +42,10 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 ## Quick Start
 
 1. 从仓库下载 [`dist/LineGuard.exe`](dist/LineGuard.exe)。
-2. 把 `LineGuard.exe` 放到**目标项目根目录**（桌面下的子文件夹或磁盘下的子文件夹可以；桌面目录本身、磁盘根目录、UNC 共享根目录会被拒绝）。
+2. 把 `LineGuard.exe` 放到**目标项目根目录**（桌面下的子文件夹或磁盘下的子文件夹可以；桌面目录本身、磁盘根目录、UNC 共享根目录会被拒绝）。启动失败（如路径限制）时，交互控制台会弹出可关闭提示，告知完整失败原因。
 3. **以管理员身份运行 `LineGuard.exe`**：右键选择“以管理员身份运行”，或双击后在 Windows UAC 提示中由你确认“是”。安装完成后会打印摘要，无需再手动运行。
 
-> 安装、`stop` 与 `watch` 需要管理员权限，会弹出 Windows UAC 让用户确认；取消 UAC 会报错退出。安装器需要管理员权限来安装 hook、启动监听并设置 ACL/高完整性保护。安装器控制台会显示安装摘要，`watch` 在后台隐藏运行。`check` 不需要管理员权限。非管理员启动 `watch` 时会请求 UAC，待用户确认后再以管理员运行。若该目录已有保存监听在运行，再次双击或启动安装器/`watch` 会拒绝本次重复启动，并在交互控制台弹出可关闭提示：“重复启动已被拒绝，请先管理员 stop 再启动”。停止监听、结束进程或卸载需要管理员权限；非管理员运行 `stop` 时会请求 UAC 并等待用户确认。若 Windows UAC 被设为“从不通知”（`ConsentPromptBehaviorAdmin=0`），LineGuard 拒绝静默提权，并提示到“更改用户账户控制设置”启用提示后重试。
+> 安装、`stop` 与 `watch` 需要管理员权限，会弹出 Windows UAC 让用户确认；取消 UAC 会报错退出。安装器需要管理员权限来安装 hook、启动监听并设置 ACL/高完整性保护。安装器控制台会显示安装摘要，`watch` 在后台隐藏运行。`check` 不需要管理员权限。非管理员启动 `watch` 时会请求 UAC，待用户确认后再以管理员运行。若该目录已有保存监听在运行，再次双击或启动安装器/`watch` 会拒绝本次重复启动，并在交互控制台弹出可关闭提示：“重复启动已被拒绝，请先管理员 stop 再启动”。停止监听、结束进程或卸载需要管理员权限；非管理员运行 `stop` 时会请求 UAC 并等待用户确认。若 Windows UAC 被设为“从不通知”（`ConsentPromptBehaviorAdmin=0`），LineGuard 拒绝静默提权，并提示到“更改用户账户控制设置”启用提示后重试。启动失败（如路径限制、UAC 取消）时，交互控制台会弹出可关闭提示，内容为完整失败原因。
 
 安装器会自动完成：
 
@@ -225,7 +225,7 @@ LineGuard.exe uninstall
 - 停止、结束（`Stop-Process` / 结束进程）或卸载监控需要管理员权限。非管理员运行 `stop` 会请求 UAC，由用户在弹窗中确认。
 - `check` 不需要管理员权限。
 - 开机自启/系统级启动任务（AtStartup，SYSTEM）使用最高权限计划任务（`LineGuard-watch-<hash>`，Principal `NT AUTHORITY\SYSTEM`、LogonType ServiceAccount、RunLevel Highest，触发器 AtStartup，Action 含 `watch --hidden`），不再使用普通权限启动快捷方式。开机自启的含义是：**系统开机后即使尚未有用户登录也会启动 watch 并持续监控**。再次安装时会用 `-Force` 覆盖同名旧 AtLogOn 任务。
-- 安装路径限制：桌面目录本身（含 OneDrive 重定向桌面）、盘符根目录、UNC 共享根目录会被拒绝；桌面下/磁盘下的子文件夹允许。
+- 安装路径限制：桌面目录本身（含 OneDrive 重定向桌面）、盘符根目录、UNC 共享根目录会被拒绝；桌面下/磁盘下的子文件夹允许。启动失败（如上述路径限制）时，交互控制台会弹出标题为 `LineGuard 无法启动` 的可关闭提示，内容为完整失败原因；测试管道或后台非交互启动只写 stderr，不弹窗。`check` 不弹此窗口。重复启动仍使用标题 `LineGuard 重复启动`。
 - 不是 git 仓库时，安装会跳过 hook 并提示，不会执行 `git init`。
 - 安装使用打包进 exe 的源码配置。使用阶段没有配置文件，不能修改或删除内置规则。源码配置非法（例如非法正则）时返回退出码 2。
 - 安装后核心文件（`LineGuard.exe`、`pre-commit` / `prepare-commit-msg` hook 及其 `.lineguard.bak` 备份、`.lineguard\`）受管理员 ACL 与高完整性标签保护；普通权限不能删除或改写，管理员可以删除/卸载。`.lineguard` 状态目录（`watch.pid` / `README.txt`）保持不变。
@@ -270,7 +270,7 @@ LineGuard.exe uninstall
 
 ```powershell
 cd lineguard
-python -m unittest tests.test_lineguard tests.test_extension_protect tests.test_manual_stop tests.test_uac_prompt -v
+python -m unittest tests.test_lineguard tests.test_extension_protect tests.test_manual_stop tests.test_uac_prompt tests.test_startup_error -v
 powershell -File .\build.ps1
 ```
 
@@ -303,6 +303,7 @@ lineguard/
 ├─ tests/test_lineguard.py       # 单元测试 + 临时 git 仓库端到端测试
 ├─ tests/test_manual_stop.py     # 已有监听时拒绝安装/启动，管理员 stop 后再启动
 ├─ tests/test_uac_prompt.py      # UAC 提示关闭时拒绝静默提权，不调用 ShellExecuteExW
+├─ tests/test_startup_error.py   # 启动失败（路径限制等）交互弹窗告知原因
 ├─ tests/test_extension_protect.py  # 扩展名保护：inode 恢复、占用不覆盖、开关与 watch 日志
 ├─ examples/lineguard_config.example.py
 ├─ build.ps1                     # PyInstaller 构建脚本（仍发布单个 exe）
@@ -332,6 +333,7 @@ lineguard/
 - UAC 提示被关闭时拒绝静默提权且不调用 `ShellExecuteExW`；提示可用时才请求 UAC（测试 mock，不弹真实窗口）
 - 扩展名保护：真实临时文件 rename 后按 inode 恢复；同扩展名重命名允许；原路径占用不覆盖；`protect_extension_rename` 关闭不恢复；watch 集成写入毫秒错误日志（`--no-elevate --no-notify`）
 - 已有监听时 install/`watch` 拒绝启动且旧进程仍存活，提示含“本次重复启动已被拒绝”；交互控制台会调用一次重复启动弹窗，非交互不弹窗；`stop --no-elevate` 后旧 watch 消失，再次 install 成功；`--once` 可与现有监听并存且不覆盖 `watch.pid`；`stop` 幂等
+- 启动失败（如路径限制）时交互控制台弹出 `LineGuard 无法启动` 并含完整原因；非交互与 `check` 不弹；通用提权失败不重复弹窗；UAC 取消仍弹窗
 
 ## Contributing
 

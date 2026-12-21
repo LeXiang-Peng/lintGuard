@@ -887,11 +887,39 @@ def resolve_check_root(ns_root):
         return os.path.abspath(ns_root)
     return default_root(None)
 
+def _stdio_interactive():
+    try:
+        return bool(sys.stdout.isatty() or sys.stderr.isatty())
+    except Exception:
+        return False
+
+def is_generic_elevate_failure(exc):
+    msg = str(exc)
+    return (msg.startswith("提权安装失败，退出码")
+            or msg.startswith("提权停止监听失败，退出码"))
+
+def _cli_command(argv):
+    if looks_like_install_flags(argv):
+        return "install"
+    if argv and argv[0] in ("check", "watch", "install", "uninstall", "stop"):
+        return argv[0]
+    return None
+
+def maybe_show_startup_error(exc, command):
+    if command == "check" or is_generic_elevate_failure(exc) or not _stdio_interactive():
+        return
+    title = "LineGuard 重复启动" if isinstance(exc, WatchRunningError) else "LineGuard 无法启动"
+    try:
+        show_message_box(title, str(exc))
+    except Exception:
+        pass
+
 def main(argv=None):
     _utf8_stdio()
     disable_console_quick_edit()
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
+    command = _cli_command(argv)
     try:
         if argv in (["--version"], ["-V"]):
             print("LineGuard %s" % VERSION)
@@ -947,16 +975,7 @@ def main(argv=None):
         return 2
     except GuardError as exc:
         eprint("错误: %s" % exc)
-        if isinstance(exc, WatchRunningError):
-            try:
-                interactive = bool(sys.stdout.isatty() or sys.stderr.isatty())
-            except Exception:
-                interactive = False
-            if interactive:
-                try:
-                    show_message_box("LineGuard 重复启动", str(exc))
-                except Exception:
-                    pass
+        maybe_show_startup_error(exc, command)
         return exc.code if exc.code in (1, 2) else 2
     except BrokenPipeError:
         return 0
