@@ -6,7 +6,7 @@ CONFIG_PATCH = {
     "include_extensions": [".py", ".js", ".ts", ".tsx", ".java", ".go", ".rs", ".cs", ".cpp", ".h"],
     "include_dirs": ["src", "tests"],
     "exclude_dirs": [".git", ".lineguard", "node_modules", "vendor", "dist", "build", "target", "venv", ".venv"],
-    "exclude_files": [".lineguard.json"],
+    "exclude_files": [],
     "rules": {
         "max_lines": True,
         "conflict_markers": True,

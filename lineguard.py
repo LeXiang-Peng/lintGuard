@@ -65,7 +65,6 @@ from lineguard_win import (
 )
 
 VERSION = "1.0.0"
-CONFIG_NAME = ".lineguard.json"
 STATE_DIR = ".lineguard"
 DEFAULT_MAX_LINES = MAX_LINES_HARD_CAP
 WATCH_INTERVAL = 1.0
@@ -89,26 +88,9 @@ def eprint(*args):
 def default_config():
     return merge_config(CONFIG)
 
-def config_path(root):
-    """Legacy .lineguard.json path. Runtime never reads or writes this file."""
-    return os.path.join(root, CONFIG_NAME)
-
 def load_config(root=None, create_if_missing=False):
     """Load built-in source CONFIG. root / create_if_missing are ignored."""
     return merge_config(CONFIG)
-
-def cleanup_legacy_config(root):
-    path = config_path(root)
-    if not os.path.isfile(path):
-        return False
-    if is_windows():
-        reset_acl(path, recursive=False)
-    try:
-        os.remove(path)
-    except OSError as exc:
-        raise GuardError("无法清理旧版配置 %s: %s" % (path, exc))
-    print("已清理旧版配置: %s" % path)
-    return True
 
 def _norm_ext(ext):
     ext = ext.lower()
@@ -120,7 +102,7 @@ def _fallback_config():
         "include_extensions": list(DEFAULT_EXTENSIONS),
         "include_dirs": list(DEFAULT_INCLUDE_DIRS),
         "exclude_dirs": list(DEFAULT_EXCLUDE_DIRS),
-        "exclude_files": [CONFIG_NAME],
+        "exclude_files": [],
         "protect_extension_rename": bool(PROTECT_EXTENSION_RENAME),
         "rules": {k: True for k in BUILTIN_RULE_KEYS},
         "regex_rules": [],
@@ -314,8 +296,6 @@ def _dedupe_include_dirs(dirs):
 
 def match_exclude_file(rel, cfg):
     rel_n, base = rel.replace("\\", "/"), os.path.basename(rel.replace("\\", "/"))
-    if base == CONFIG_NAME:
-        return True
     for pat in cfg.get("exclude_files") or []:
         p = pat.replace("\\", "/")
         if p in (rel_n, base):
@@ -791,7 +771,6 @@ def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevate
     if watch:
         refuse_if_watch_running(root, "安装器")
     load_config(root)
-    cleanup_legacy_config(root)
     hook_status = install_hook(root)
     ensure_state_dir(root)
     watch_status, shortcut_status = "skipped", "skipped"
@@ -835,7 +814,6 @@ def cmd_uninstall(root):
         for path in protected_paths(root):
             reset_acl(path)
         reset_acl(os.path.join(root, STATE_DIR))
-        reset_acl(config_path(root), recursive=False)
     remove_startup_task(root)
     pid_path = watch_pid_path(root)
     if os.path.isfile(pid_path):
@@ -847,7 +825,6 @@ def cmd_uninstall(root):
     kill_watch_instances(root)
     remove_startup_shortcut(root)
     uninstall_hooks(root)
-    cleanup_legacy_config(root)
     state = os.path.join(root, STATE_DIR)
     if os.path.isdir(state):
         shutil.rmtree(state, ignore_errors=True)

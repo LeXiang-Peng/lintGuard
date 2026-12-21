@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """LineGuard 源码配置。
 
-只有修改本文件并重新打包，才能改变检查规则。
-exe 运行时读取打包进去的 CONFIG，不会读取或生成 .lineguard.json。
+规则只来自本文件的 CONFIG。只有修改本文件并重新打包，才能改变检查规则。
+打包进 exe 后不可改；使用阶段没有配置文件，不能修改或删除内置规则。
 max_lines 不能超过 1000 硬上限。
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ CONFIG = {
     "include_extensions": list(INCLUDE_EXTENSIONS),
     "include_dirs": list(INCLUDE_DIRS),
     "exclude_dirs": list(EXCLUDE_DIRS),
-    "exclude_files": [".lineguard.json"],
+    "exclude_files": [],
     "protect_extension_rename": bool(PROTECT_EXTENSION_RENAME),
     "rules": {
         "max_lines": True,

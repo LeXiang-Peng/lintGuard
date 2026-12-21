@@ -45,11 +45,11 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 2. 把 `LineGuard.exe` 放到**目标项目根目录**（桌面下的子文件夹或磁盘下的子文件夹可以；桌面目录本身、磁盘根目录、UNC 共享根目录会被拒绝）。
 3. **以管理员身份运行 `LineGuard.exe`**：右键选择“以管理员身份运行”，或双击后在 Windows UAC 提示中由你确认“是”。安装完成后会打印摘要，无需再手动运行。
 
-> 安装、`stop` 与 `watch` 需要管理员权限，会弹出 Windows UAC 让用户确认；取消 UAC 会报错退出。安装器需要管理员权限来安装 hook、启动监听、清理旧版 `.lineguard.json` 并设置 ACL/高完整性保护。安装器控制台会显示安装摘要，`watch` 在后台隐藏运行。`check` 不需要管理员权限。非管理员启动 `watch` 时会请求 UAC，待用户确认后再以管理员运行。若该目录已有保存监听在运行，再次双击或启动安装器/`watch` 会拒绝本次重复启动，并在交互控制台弹出可关闭提示：“重复启动已被拒绝，请先管理员 stop 再启动”。停止监听、结束进程或卸载需要管理员权限；非管理员运行 `stop` 时会请求 UAC 并等待用户确认。若 Windows UAC 被设为“从不通知”（`ConsentPromptBehaviorAdmin=0`），LineGuard 拒绝静默提权，并提示到“更改用户账户控制设置”启用提示后重试。
+> 安装、`stop` 与 `watch` 需要管理员权限，会弹出 Windows UAC 让用户确认；取消 UAC 会报错退出。安装器需要管理员权限来安装 hook、启动监听并设置 ACL/高完整性保护。安装器控制台会显示安装摘要，`watch` 在后台隐藏运行。`check` 不需要管理员权限。非管理员启动 `watch` 时会请求 UAC，待用户确认后再以管理员运行。若该目录已有保存监听在运行，再次双击或启动安装器/`watch` 会拒绝本次重复启动，并在交互控制台弹出可关闭提示：“重复启动已被拒绝，请先管理员 stop 再启动”。停止监听、结束进程或卸载需要管理员权限；非管理员运行 `stop` 时会请求 UAC 并等待用户确认。若 Windows UAC 被设为“从不通知”（`ConsentPromptBehaviorAdmin=0`），LineGuard 拒绝静默提权，并提示到“更改用户账户控制设置”启用提示后重试。
 
 安装器会自动完成：
 
-- 使用打包进 exe 的源码配置，不读取、不生成 `.lineguard.json`；若发现旧版配置文件会先重置 ACL 再删除
+- 使用打包进 exe 的源码配置；使用阶段没有配置文件，不能修改或删除内置规则
 - 安装 git `pre-commit` 与 `prepare-commit-msg` hook（已有 hook 会分别备份为 `*.lineguard.bak` 并在检查通过后继续调用）
 - 启动保存监听并创建最高权限的 Windows 开机自启/系统级启动任务（AtStartup，SYSTEM；开机未登录也监控）
 - 设置 ACL 与高完整性保护
@@ -95,13 +95,13 @@ LineGuard: 通过（检查 1 个文件）
 | 规则扩展 | 打包前在 `lineguard_config.py` 中设置 `rules`、`regex_rules`、`external_commands` |
 | 可复现安装 | 无参数 exe 自动安装；`--no-elevate`/`--no-acl` 等隐藏开关用于测试 |
 | 停止监听 | `LineGuard.exe stop` 只停止当前 watch 与正在运行的开机任务实例，保留 hook、ACL、任务注册和配置；下次开机任务仍会启动 |
-| 管理员卸载 | `LineGuard.exe uninstall` 清理 hook、旧版配置文件、监听、开机自启/系统级启动任务（AtStartup，SYSTEM）和 ACL |
+| 管理员卸载 | `LineGuard.exe uninstall` 清理 hook、监听、开机自启/系统级启动任务（AtStartup，SYSTEM）和 ACL |
 
 ## 源码配置（打包前）
 
 默认配置就是**每个代码文件不超过 1000 行**。规则只来自源码模块 `lineguard_config.py` 中的 `CONFIG`。`check` 与 `watch` 都读取这份内置配置。
 
-exe 打包后不能再改内部配置或规范。项目根目录即使存在 `.lineguard.json`，运行时也**不会读取、不会生成**；该文件名仅作为旧版遗留名称排除扫描。要改规则：编辑 `lineguard_config.py`，然后运行 `build.ps1` 重新打包 exe。
+exe 打包后不能再改内部配置或规范。使用阶段没有配置文件，不能修改或删除内置规则。要改规则：编辑 `lineguard_config.py`，然后运行 `build.ps1` 重新打包 exe。
 
 `max_lines` 仍不能超过 1000 硬上限，可以在打包前调低。
 
@@ -113,7 +113,7 @@ CONFIG = {
     "include_extensions": [".py", ".js", ".ts", ".tsx", ".java", ".go", ".rs"],
     "include_dirs": [],
     "exclude_dirs": [".git", ".lineguard", "node_modules", "vendor", "dist", "build"],
-    "exclude_files": [".lineguard.json"],
+    "exclude_files": [],
     "protect_extension_rename": True,
     "rules": {
         "max_lines": True,
@@ -227,7 +227,7 @@ LineGuard.exe uninstall
 - 开机自启/系统级启动任务（AtStartup，SYSTEM）使用最高权限计划任务（`LineGuard-watch-<hash>`，Principal `NT AUTHORITY\SYSTEM`、LogonType ServiceAccount、RunLevel Highest，触发器 AtStartup，Action 含 `watch --hidden`），不再使用普通权限启动快捷方式。开机自启的含义是：**系统开机后即使尚未有用户登录也会启动 watch 并持续监控**。再次安装时会用 `-Force` 覆盖同名旧 AtLogOn 任务。
 - 安装路径限制：桌面目录本身（含 OneDrive 重定向桌面）、盘符根目录、UNC 共享根目录会被拒绝；桌面下/磁盘下的子文件夹允许。
 - 不是 git 仓库时，安装会跳过 hook 并提示，不会执行 `git init`。
-- 安装不读取、不生成 `.lineguard.json`。若发现旧版该文件，会先重置 ACL 再删除，并打印已清理。源码配置非法（例如非法正则）时返回退出码 2。
+- 安装使用打包进 exe 的源码配置。使用阶段没有配置文件，不能修改或删除内置规则。源码配置非法（例如非法正则）时返回退出码 2。
 - 安装后核心文件（`LineGuard.exe`、`pre-commit` / `prepare-commit-msg` hook 及其 `.lineguard.bak` 备份、`.lineguard\`）受管理员 ACL 与高完整性标签保护；普通权限不能删除或改写，管理员可以删除/卸载。`.lineguard` 状态目录（`watch.pid` / `README.txt`）保持不变。
 - 保存监听运行日志：`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`。
 - 违规错误日志：仅在 watch 发现违规时，于**项目根目录**写入 `lineguard-errors-YYYY-MM-DD_HH-MM-SS-mmm.log`（本地时间，精确到毫秒；文件名不含冒号，Windows 合法）。每次违规用当前时间生成文件名；正文时间戳为 `YYYY-MM-DD HH:MM:SS.mmm`，并含问题列表和检查文件数。无违规时不创建该文件。它与上面的用户运行日志不是同一个文件。`.log` 不在默认代码扩展名内，不参与 lint。
@@ -274,7 +274,7 @@ python -m unittest tests.test_lineguard tests.test_extension_protect tests.test_
 powershell -File .\build.ps1
 ```
 
-源码已拆成多个模块，便于遵守单文件 1000 行硬上限；`build.ps1` 仍用 PyInstaller 打成**一个** `LineGuard.exe`。入口是 `lineguard.py`，源码配置在 `lineguard_config.py`，扩展名保护在 `lineguard_protect.py`，Windows/安装辅助在 `lineguard_win.py`。修改规则后必须重新打包，已发布的 exe 不会读取项目里的 JSON。
+源码已拆成多个模块，便于遵守单文件 1000 行硬上限；`build.ps1` 仍用 PyInstaller 打成**一个** `LineGuard.exe`。入口是 `lineguard.py`，源码配置在 `lineguard_config.py`，扩展名保护在 `lineguard_protect.py`，Windows/安装辅助在 `lineguard_win.py`。修改规则后必须重新打包；已发布的 exe 使用阶段没有配置文件，不能改规则。
 
 构建产物：
 
@@ -314,11 +314,10 @@ lineguard/
 
 ## 开发与测试
 
-测试仍通过 `import lineguard` 调用 CLI 入口及其 re-export。自定义规则通过 monkeypatch `lineguard.CONFIG` 或 `merge_config` 加进程内 `main` 验证，不再写项目 JSON。当前测试覆盖包括：
+测试仍通过 `import lineguard` 调用 CLI 入口及其 re-export。自定义规则通过 monkeypatch `lineguard.CONFIG` 或 `merge_config` 加进程内 `main` 验证。当前测试覆盖包括：
 
 - 1000 行通过 / 1001 行失败、`max_lines` 硬上限、源码默认配置
-- 存在 `.lineguard.json`（含 `max_lines=1` 或非法 JSON）时仍使用内置 1000 行配置
-- 安装不生成 `.lineguard.json`，并清理旧版配置文件
+- 无运行时配置入口；默认 `exclude_files` 为空
 - 内置规则与开关、正则规则、外部命令
 - 扩展名/排除目录、包含目录、排除优先、非法包含/排除路径、非法源码配置
 - `--staged` 暂存区检查

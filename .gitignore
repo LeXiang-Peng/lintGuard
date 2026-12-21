@@ -1,6 +1,5 @@
 # Local LineGuard installation state
 .lineguard/
-.lineguard.json
 
 # Python
 __pycache__/
