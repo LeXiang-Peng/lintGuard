@@ -20,7 +20,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 
 **LineGuard 的思路：不要把规范寄托在 Agent 的自觉上，而是把规范变成它会立刻撞上的失败条件。**
 
-- 保存时，`watch` 立即报错并写入日志，Agent 和开发者都能看到。
+- 保存时，`watch` 在后台立即检查并写入日志，Agent 和开发者都能看到。
 - 提交时，`pre-commit` hook 检查暂存区；违规直接非零退出，提交被拦下。
 - 1000 行是**硬上限**，配置不能调高，只能调低或按需增删规则。
 - 人写代码和 Agent 写代码共用同一套规则：没有“Agent 例外”。
@@ -32,7 +32,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 ## 核心特性
 
 - **一个文件就是安装器。** 不需要目标项目安装 Python，也不需要记命令。复制到项目根目录，以管理员身份运行即可。
-- **保存时看得见。** `watch` 会监听文件变化，在独立控制台输出问题，并写入用户日志，编辑器外也能看到结果。
+- **保存时后台监控。** `watch` 以管理员权限在后台隐藏运行，不显示黑窗口；检查结果写入用户日志。停止、结束或卸载监控需要管理员权限。
 - **提交时拦得住。** `pre-commit` hook 检查**暂存区**内容；文件超限或违反规则时直接以非零退出码阻止提交。
 - **规则能扩展。** 内置规则可开关；支持逐行正则规则和任意外部命令，无需修改工具源码。
 - **安装后不易误删。** 核心文件通过管理员 ACL 与 Windows 高完整性标签保护；普通权限不能删除或改写，管理员可以卸载。
@@ -44,13 +44,13 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 2. 把 `LineGuard.exe` 放到**目标项目根目录**（桌面下的子文件夹或磁盘下的子文件夹可以；桌面目录本身、磁盘根目录、UNC 共享根目录会被拒绝）。
 3. **以管理员身份运行 `LineGuard.exe`**：右键选择“以管理员身份运行”，或双击后在 UAC 提示中点击“是”。安装完成后会打印摘要，无需再手动运行。
 
-> 安装器需要管理员权限来写入配置、安装 hook、启动监听并设置 ACL/高完整性保护；取消 UAC 会报错退出。`check` 和 `watch` 不需要管理员权限。
+> 安装器需要管理员权限来写入配置、安装 hook、启动监听并设置 ACL/高完整性保护；取消 UAC 会报错退出。安装器控制台会显示安装摘要，`watch` 在后台隐藏运行。`check` 不需要管理员权限。`watch` 需要管理员权限：非管理员启动时会请求 UAC 并以管理员重新运行，取消 UAC 会报错退出。停止、结束或卸载监控进程需要管理员权限。
 
 安装器会自动完成：
 
 - 写入 `.lineguard.json` 默认配置（已有配置不覆盖）
 - 安装 git `pre-commit` hook（已有 hook 会备份并继续调用）
-- 启动保存监听并创建 Windows 启动快捷方式
+- 启动保存监听并创建最高权限的 Windows 登录计划任务（登录后以管理员启动 watch）
 - 设置 ACL 与高完整性保护
 
 > 保存监听用于**提示**；提交前 hook 才是**硬拦截**。这是跨编辑器场景下最可靠的边界。
@@ -75,7 +75,7 @@ LineGuard: 通过（检查 1 个文件）
 
 ## 给 Agent 的使用方式
 
-1. 安装后，Agent 修改或保存文件时查看 watch 日志；也可以直接运行 `LineGuard.exe check` 获取即时反馈。
+1. 安装后，Agent 修改或保存文件时查看 watch 日志（`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`）；也可以直接运行 `LineGuard.exe check` 获取即时反馈。
 2. Agent 提交前由 `pre-commit` hook 强制验证；失败输出就是下一轮修复的指令。
 3. 对 Agent 明确三条纪律：**不得绕过 hook、不得删除保护文件、不得调高 1000 行上限**。
 
@@ -88,11 +88,11 @@ LineGuard: 通过（检查 1 个文件）
 | 1000 行硬上限 | 默认 1000 行通过，1001 行失败；配置不能调高超过 1000 |
 | 内置规范 | git 冲突标记、行尾空白、文件末尾缺少换行（空文件除外） |
 | 暂存区检查 | `check --staged` 使用 git index 内容，避免工作区已改短但暂存区仍超限 |
-| 保存监听 | `watch` 轮询变更文件并输出问题，同时写日志 |
+| 保存监听 | `watch` 需管理员权限；后台隐藏运行，轮询变更文件并写日志。停止/结束/卸载需管理员 |
 | 提交拦截 | git pre-commit hook 在违规时返回非零退出码 |
 | 规则扩展 | `rules` 开关、`regex_rules` 逐行正则、`external_commands` 外部命令 |
 | 可复现安装 | 无参数 exe 自动安装；`--no-elevate`/`--no-acl` 等隐藏开关用于测试 |
-| 管理员卸载 | `LineGuard.exe uninstall` 清理 hook、配置、监听和 ACL |
+| 管理员卸载 | `LineGuard.exe uninstall` 清理 hook、配置、监听、登录计划任务和 ACL |
 
 ## 配置
 
@@ -178,6 +178,11 @@ LineGuard.exe uninstall
 
 - 无参数运行 = 安装到 exe 所在目录。
 - 安装器需要以管理员身份运行（右键“以管理员身份运行”或双击后允许 UAC 提权）；取消 UAC 会报错退出。
+- `watch` 需要管理员权限。非管理员运行 `watch` 时会请求 UAC 并以管理员重新启动；取消 UAC 会报错退出。`--once` 会等待提权后的进程并返回其退出码。
+- 安装后与登录自启的 `watch` 使用 `--hidden`，在后台隐藏运行，不显示黑窗口。手动前台运行 `watch`（不带 `--hidden`）仍可在当前控制台调试。
+- 停止、结束（`Stop-Process` / 结束进程）或卸载监控需要管理员权限。
+- `check` 不需要管理员权限。
+- 登录自启使用最高权限登录计划任务（`LineGuard-watch-<hash>`，当前用户、登录时、RunLevel Highest，Action 含 `watch --hidden`），不再使用普通权限启动快捷方式。
 - 安装路径限制：桌面目录本身（含 OneDrive 重定向桌面）、盘符根目录、UNC 共享根目录会被拒绝；桌面下/磁盘下的子文件夹允许。
 - 不是 git 仓库时，安装会跳过 hook 并提示，不会执行 `git init`。
 - 已存在 `.lineguard.json` 时保留用户配置；非法 JSON 或非法正则返回退出码 2。
@@ -192,7 +197,7 @@ LineGuard.exe uninstall
 LineGuard.exe uninstall
 ```
 
-卸载会恢复 ACL、停止 watch、删除启动快捷方式和 `.lineguard` 状态，并恢复旧的 pre-commit hook。若仍有残留，可按 README 中的 `icacls` 步骤重置后删除。
+卸载会恢复 ACL、停止 watch、删除登录计划任务、旧启动快捷方式和 `.lineguard` 状态，并恢复旧的 pre-commit hook。若仍有残留，可按 README 中的 `icacls` 步骤重置后删除。
 
 ## 边界与限制
 
@@ -212,6 +217,8 @@ python -m unittest tests.test_lineguard -v
 powershell -File .\build.ps1
 ```
 
+源码已拆成多个模块，便于遵守单文件 1000 行硬上限；`build.ps1` 仍用 PyInstaller 打成**一个** `LineGuard.exe`。入口是 `lineguard.py`，Windows/安装辅助在 `lineguard_win.py`。
+
 构建产物：
 
 - `dist\LineGuard.exe`
@@ -222,16 +229,20 @@ powershell -File .\build.ps1
 ```powershell
 python lineguard.py check --root <项目根>
 python lineguard.py watch --root <项目根>
+python lineguard.py watch --root <项目根> --hidden
 ```
+
+`watch` 需要管理员权限；源码运行时若当前不是管理员，会请求 UAC。`--hidden` 用于后台隐藏运行。`check` 不需要管理员。源码运行时 `lineguard.py` 会导入同目录的 `lineguard_win.py`。
 
 ## 项目结构
 
 ```text
 lineguard/
-├─ lineguard.py                  # 单文件工具与安装器
+├─ lineguard.py                  # CLI 入口：lint、check/watch、安装与卸载编排
+├─ lineguard_win.py              # Windows/安装辅助：路径校验、UAC、ACL、计划任务、后台 watch
 ├─ tests/test_lineguard.py       # 单元测试 + 临时 git 仓库端到端测试
 ├─ examples/lineguard.example.json
-├─ build.ps1                     # PyInstaller 构建脚本
+├─ build.ps1                     # PyInstaller 构建脚本（仍发布单个 exe）
 ├─ dist/LineGuard.exe            # 发布用可执行文件
 ├─ README.md
 ├─ LICENSE
@@ -240,7 +251,7 @@ lineguard/
 
 ## 开发与测试
 
-当前测试覆盖 17 个用例，包括：
+测试仍通过 `import lineguard` 调用 CLI 入口及其 re-export。当前测试覆盖 19 个用例，包括：
 
 - 1000 行通过 / 1001 行失败、`max_lines` 硬上限
 - 内置规则与开关、正则规则、外部命令
@@ -248,7 +259,8 @@ lineguard/
 - `--staged` 暂存区检查
 - 临时 git 仓库的 hook 安装、提交阻断、旧 hook 保留
 - 安装路径限制
-- watch 手动与自动启动、日志
+- watch 手动与自动启动、后台 `--hidden`、PID 与日志（测试使用 `--no-elevate`，不弹 UAC）
+- 登录计划任务名稳定可查，任务参数含 `--hidden`
 
 ## Contributing
 

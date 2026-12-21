@@ -312,7 +312,7 @@ class LineGuardWatchTests(unittest.TestCase):
     def test_watch_detects_save(self):
         write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
         proc = subprocess.Popen(
-            py_cmd("watch", "--root", self.proj.dir, "--interval", "0.3"),
+            py_cmd("watch", "--root", self.proj.dir, "--interval", "0.3", "--no-elevate"),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             encoding="utf-8", errors="replace",
         )
@@ -353,16 +353,42 @@ class LineGuardWatchTests(unittest.TestCase):
             time.sleep(0.2)
         _stop()
         self.assertTrue(hit, "watch 未报告超限文件:\n" + "".join(buf))
+        pid_path = lineguard.watch_pid_path(self.proj.dir)
+        self.assertTrue(os.path.isfile(pid_path), pid_path)
+        with open(pid_path, "r", encoding="utf-8") as fh:
+            self.assertEqual(int(fh.read().strip()), proc.pid)
+        try:
+            os.remove(lineguard.watch_log_path(self.proj.dir))
+        except OSError:
+            pass
 
     def test_watch_once(self):
         write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
-        r = run_lg(["watch", "--root", self.proj.dir, "--once"])
+        r = run_lg(["watch", "--root", self.proj.dir, "--once", "--no-elevate"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         log_path = lineguard.watch_log_path(self.proj.dir)
         self.assertTrue(os.path.isfile(log_path), log_path)
         with open(log_path, "r", encoding="utf-8") as fh:
             logged = fh.read()
         self.assertIn("LineGuard watch", logged)
+        pid_path = lineguard.watch_pid_path(self.proj.dir)
+        self.assertTrue(os.path.isfile(pid_path), pid_path)
+        try:
+            os.remove(log_path)
+        except OSError:
+            pass
+
+    def test_watch_hidden_once_writes_pid_and_log(self):
+        write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
+        r = run_lg(["watch", "--root", self.proj.dir, "--once", "--hidden", "--no-elevate"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        log_path = lineguard.watch_log_path(self.proj.dir)
+        self.assertTrue(os.path.isfile(log_path), log_path)
+        with open(log_path, "r", encoding="utf-8") as fh:
+            logged = fh.read()
+        self.assertIn("LineGuard watch", logged)
+        pid_path = lineguard.watch_pid_path(self.proj.dir)
+        self.assertTrue(os.path.isfile(pid_path), pid_path)
         try:
             os.remove(log_path)
         except OSError:
@@ -374,7 +400,7 @@ class LineGuardWatchTests(unittest.TestCase):
         pid = lineguard.start_watch_process(self.proj.dir)
 
         def _cleanup():
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+            lineguard.kill_watch_tree(pid)
             deadline_kill = time.time() + 5
             while time.time() < deadline_kill:
                 probe = subprocess.run(["tasklist", "/FI", "PID eq %s" % pid], capture_output=True, text=True)
@@ -387,6 +413,19 @@ class LineGuardWatchTests(unittest.TestCase):
                 pass
 
         self.addCleanup(_cleanup)
+        cmdline = ""
+        deadline_cmd = time.time() + 5
+        while time.time() < deadline_cmd:
+            probe = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "(Get-CimInstance Win32_Process -Filter 'ProcessId=%d').CommandLine" % pid],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            cmdline = (probe.stdout or "").strip()
+            if cmdline:
+                break
+            time.sleep(0.1)
+        self.assertIn("--hidden", cmdline, "自动启动的 watch 未带 --hidden: %s" % cmdline)
         deadline = time.time() + 8
         logged = ""
         while time.time() < deadline:
@@ -415,7 +454,7 @@ class LineGuardWatchTests(unittest.TestCase):
             pid = int(fh.read().strip())
 
         def _cleanup():
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+            lineguard.kill_watch_tree(pid)
             try:
                 os.remove(log_path)
             except OSError:
@@ -434,6 +473,23 @@ class LineGuardWatchTests(unittest.TestCase):
                     break
             time.sleep(0.2)
         self.assertIn("LineGuard watch", logged, "watch 日志无输出: %s" % log_path)
+
+    def test_watch_task_name_stable(self):
+        name = lineguard.watch_task_name(self.proj.dir)
+        self.assertTrue(name.startswith("LineGuard-watch-"))
+        self.assertEqual(name, lineguard.watch_task_name(self.proj.dir))
+        self.assertEqual(lineguard.shortcut_name(self.proj.dir), name + ".lnk")
+        parser = lineguard.build_parser()
+        ns = parser.parse_args(["watch", "--root", self.proj.dir, "--no-elevate", "--once"])
+        self.assertTrue(ns.no_elevate)
+        self.assertTrue(ns.once)
+        ns_hidden = parser.parse_args(
+            ["watch", "--root", self.proj.dir, "--no-elevate", "--once", "--hidden"])
+        self.assertTrue(ns_hidden.hidden)
+        argument = lineguard.watch_task_argument(self.proj.dir)
+        self.assertIn("--hidden", argument)
+        self.assertIn("watch --root", argument)
+        self.assertIsInstance(lineguard.console_is_independent(), bool)
 
 
 class LineGuardCliTests(unittest.TestCase):

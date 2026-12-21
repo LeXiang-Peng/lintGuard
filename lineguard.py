@@ -3,8 +3,41 @@
 """LineGuard: 代码行数与规范 lint，支持一键安装、pre-commit 拦截与保存监听。"""
 from __future__ import annotations
 
-import argparse, ctypes, hashlib, json, os, re, shlex, shutil, subprocess, sys, time
-from ctypes import wintypes
+import argparse, json, os, re, shlex, shutil, subprocess, sys, time
+
+from lineguard_win import (
+    GuardError,
+    _desktop_candidates,
+    apply_acl,
+    console_is_independent,
+    create_logon_task,
+    elevate_and_wait,
+    elevate_detached,
+    find_hook_path,
+    hide_own_console,
+    is_admin,
+    is_desktop_itself,
+    is_drive_root,
+    is_frozen,
+    is_unc_root,
+    is_windows,
+    kill_watch_tree,
+    norm_path,
+    program_dir,
+    protected_paths,
+    remove_logon_task,
+    remove_startup_shortcut,
+    reset_acl,
+    self_argv,
+    shortcut_name,
+    start_watch_process,
+    validate_install_root,
+    watch_log_path,
+    watch_pid_path,
+    watch_task_argument,
+    watch_task_name,
+    write_watch_pid,
+)
 
 VERSION = "1.0.0"
 CONFIG_NAME = ".lineguard.json"
@@ -13,7 +46,6 @@ HOOK_MARK = "# LineGuard pre-commit hook"
 OLD_HOOK_NAME = "pre-commit.lineguard.bak"
 DEFAULT_MAX_LINES = 1000
 WATCH_INTERVAL = 1.0
-_BG_PROCS = []
 DEFAULT_EXTENSIONS = (
     ".py .pyw .js .jsx .ts .tsx .mjs .cjs .java .kt .kts .scala .groovy "
     ".c .h .cc .cpp .cxx .hpp .hh .cs .go .rs .rb .php .swift .m .mm "
@@ -35,237 +67,9 @@ def _utf8_stdio():
         except Exception:
             pass
 
-def is_windows():
-    return os.name == "nt"
-
-def is_frozen():
-    return bool(getattr(sys, "frozen", False))
-
-def self_argv():
-    if is_frozen():
-        return [os.path.abspath(sys.executable)]
-    return [sys.executable, os.path.abspath(__file__)]
-
-def program_dir():
-    return os.path.dirname(os.path.abspath(sys.executable if is_frozen() else __file__))
-
-def norm_path(path):
-    path = os.path.abspath(os.path.expandvars(os.path.expanduser(str(path))))
-    if is_windows():
-        path = os.path.normcase(path)
-    return path.rstrip("\\/") or path
 
 def eprint(*args):
     print(*args, file=sys.stderr)
-
-class GuardError(Exception):
-    def __init__(self, message, code=2):
-        super().__init__(message)
-        self.code = code
-
-def _desktop_candidates():
-    found = []
-    if is_windows():
-        try:
-            buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
-            for csidl in (0x10, 0):
-                if ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buf) == 0:
-                    found.append(buf.value)
-        except Exception:
-            pass
-        try:
-            import winreg
-            key = winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
-            )
-            try:
-                val, _ = winreg.QueryValueEx(key, "Desktop")
-                found.append(os.path.expandvars(val))
-            finally:
-                winreg.CloseKey(key)
-        except Exception:
-            pass
-    home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
-    extras = [os.path.join(home, "Desktop"), os.path.join(home, "OneDrive", "Desktop"),
-              os.path.join(home, "OneDrive", "桌面")]
-    for env_name in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
-        base = os.environ.get(env_name)
-        if base:
-            extras.extend([os.path.join(base, "Desktop"), os.path.join(base, "桌面")])
-    found.extend(extras)
-    result, seen = [], set()
-    for item in found:
-        if item:
-            n = norm_path(item)
-            if n not in seen:
-                seen.add(n)
-                result.append(n)
-    return result
-
-def is_drive_root(path):
-    raw = os.path.abspath(path)
-    drive, tail = os.path.splitdrive(raw)
-    if drive and tail in ("\\", "/", ""):
-        return True
-    drive, tail = os.path.splitdrive(norm_path(path))
-    return bool(drive) and tail in ("\\", "/", "")
-
-def is_unc_root(path):
-    raw = os.path.abspath(path).replace("/", "\\")
-    if not raw.startswith("\\\\"):
-        raw = str(path).replace("/", "\\")
-        if not raw.startswith("\\\\"):
-            return False
-    parts = [p for p in raw.rstrip("\\").split("\\") if p]
-    return len(parts) <= 2
-
-def is_desktop_itself(path):
-    return norm_path(path) in set(_desktop_candidates())
-
-def validate_install_root(path):
-    if not path or not str(path).strip():
-        raise GuardError("安装路径为空")
-    abs_path = os.path.abspath(path)
-    if not os.path.isdir(abs_path):
-        raise GuardError("安装路径不存在或不是目录: %s" % abs_path)
-    if is_drive_root(abs_path):
-        raise GuardError("拒绝安装到磁盘根目录: %s" % abs_path)
-    if is_unc_root(abs_path):
-        raise GuardError("拒绝安装到 UNC 共享根目录: %s" % abs_path)
-    if is_desktop_itself(abs_path):
-        raise GuardError("拒绝安装到桌面目录本身: %s（允许桌面下的子文件夹）" % abs_path)
-    return abs_path
-
-def is_admin():
-    if not is_windows():
-        return bool(getattr(os, "geteuid", lambda: 1)() == 0)
-    try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        return False
-
-class SHELLEXECUTEINFOW(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG), ("hwnd", wintypes.HWND),
-        ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
-        ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
-        ("lpIDList", ctypes.c_void_p), ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
-        ("dwHotKey", wintypes.DWORD), ("hIcon", wintypes.HANDLE), ("hProcess", wintypes.HANDLE),
-    ]
-
-def elevate_and_wait(extra_args):
-    if not is_windows():
-        raise GuardError("当前系统不支持 UAC 提权")
-    if is_frozen():
-        file_, params = os.path.abspath(sys.executable), subprocess.list2cmdline(extra_args)
-    else:
-        file_ = sys.executable
-        params = subprocess.list2cmdline([os.path.abspath(__file__)] + list(extra_args))
-    info = SHELLEXECUTEINFOW()
-    info.cbSize = ctypes.sizeof(info)
-    info.fMask = 0x00000040
-    info.lpVerb = "runas"
-    info.lpFile = file_
-    info.lpParameters = params
-    info.lpDirectory = program_dir()
-    info.nShow = 1
-    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)):
-        err = ctypes.GetLastError()
-        raise GuardError("UAC 提权被取消或失败，安装已中止" if err in (1223, 5)
-                         else "无法请求管理员权限 (WinError %s)" % err)
-    if not info.hProcess:
-        raise GuardError("提权进程未能启动")
-    ctypes.windll.kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)
-    code = wintypes.DWORD()
-    ctypes.windll.kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
-    ctypes.windll.kernel32.CloseHandle(info.hProcess)
-    return int(code.value)
-
-def _icacls(args):
-    proc = subprocess.run(["icacls"] + args, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
-    if proc.returncode != 0:
-        detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
-        raise GuardError("ACL 设置失败: icacls %s\n%s" % (" ".join(args), detail))
-    return proc
-
-def apply_acl(path):
-    if not os.path.exists(path):
-        return
-    is_dir = os.path.isdir(path)
-    oi = "(OI)(CI)" if is_dir else ""
-    _icacls([path, "/inheritance:r"])
-    names = ["Everyone", "Authenticated Users", "Users"]
-    user = os.environ.get("USERNAME")
-    domain = os.environ.get("USERDOMAIN")
-    if user:
-        names.append(user)
-        if domain:
-            names.append("%s\\%s" % (domain, user))
-    for name in names:
-        subprocess.run(["icacls", path, "/remove:g", name], capture_output=True)
-        subprocess.run(["icacls", path, "/remove:d", name], capture_output=True)
-    _icacls([path, "/grant:r", "Administrators:%sF" % oi, "SYSTEM:%sF" % oi, "Users:%sRX" % oi])
-    proc = subprocess.run(["icacls", path, "/setowner", "Administrators"],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if proc.returncode != 0:
-        detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
-        raise GuardError("ACL 设置失败: 无法将所有者改为 Administrators\n%s" % detail)
-    _icacls([path, "/setintegritylevel", "(OI)(CI)High" if is_dir else "High"])
-
-def reset_acl(path, recursive=True):
-    if not os.path.exists(path):
-        return
-    args_reset = [path, "/reset", "/C"]
-    args_grant_tail = ["/C"]
-    if recursive:
-        args_reset.append("/T")
-        args_grant_tail.append("/T")
-    subprocess.run(["icacls"] + args_reset, capture_output=True)
-    subprocess.run(["icacls", path, "/remove:d", "Users"], capture_output=True)
-    user = os.environ.get("USERNAME") or "Users"
-    subprocess.run(["icacls", path, "/grant", "%s:(F)" % user] + args_grant_tail, capture_output=True)
-    level = "(OI)(CI)Medium" if os.path.isdir(path) else "Medium"
-    args_il = [path, "/setintegritylevel", level, "/C"]
-    if recursive:
-        args_il.append("/T")
-    subprocess.run(["icacls"] + args_il, capture_output=True)
-
-def find_hook_path(root):
-    if not is_git_repo(root):
-        return None
-    proc = run_git(root, ["rev-parse", "--git-path", "hooks"])
-    if proc.returncode != 0:
-        return None
-    hooks = proc.stdout.decode("utf-8", "replace").strip()
-    if not os.path.isabs(hooks):
-        hooks = os.path.join(root, hooks)
-    return os.path.join(os.path.abspath(hooks), "pre-commit")
-
-def protected_paths(root):
-    paths = [os.path.join(root, CONFIG_NAME), os.path.join(root, STATE_DIR),
-             os.path.join(root, "LineGuard.exe")]
-    if is_frozen():
-        paths.append(os.path.abspath(sys.executable))
-    hook = find_hook_path(root)
-    if hook:
-        paths.append(hook)
-        bak = os.path.join(os.path.dirname(hook), OLD_HOOK_NAME)
-        if os.path.exists(bak):
-            paths.append(bak)
-    state = os.path.join(root, STATE_DIR)
-    if os.path.isdir(state):
-        for dirpath, _dirs, filenames in os.walk(state):
-            paths.append(dirpath)
-            paths.extend(os.path.join(dirpath, name) for name in filenames)
-    uniq, seen = [], set()
-    for p in paths:
-        n = norm_path(p)
-        if n not in seen and os.path.exists(p):
-            seen.add(n)
-            uniq.append(p)
-    return uniq
 
 def default_config():
     return {
@@ -603,11 +407,6 @@ def snapshot_files(root, cfg):
         snap[rel] = (st.st_mtime_ns, st.st_size)
     return snap
 
-def watch_log_path(root):
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-    digest = hashlib.sha1(norm_path(root).encode("utf-8")).hexdigest()[:10]
-    return os.path.join(base, "LineGuard", "logs", "watch-%s.log" % digest)
-
 class _Tee(object):
     def __init__(self, primary, logfh):
         self.primary, self.logfh = primary, logfh
@@ -621,10 +420,16 @@ class _Tee(object):
             try: stream.flush()
             except Exception: pass
 
-def cmd_watch(root, once=False, interval=WATCH_INTERVAL):
+def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False):
     root = os.path.abspath(root)
     if not os.path.isdir(root):
         raise GuardError("项目根目录不存在: %s" % root)
+    if hidden:
+        hide_own_console()
+    try:
+        write_watch_pid(root)
+    except OSError:
+        pass
     cfg = load_config(root, create_if_missing=False)
     log_path = watch_log_path(root)
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
@@ -713,91 +518,6 @@ def install_hook(root):
     print("已安装 git pre-commit hook: %s" % hook)
     return hook
 
-def startup_dir():
-    appdata = os.environ.get("APPDATA")
-    return os.path.join(appdata, r"Microsoft\Windows\Start Menu\Programs\Startup") if appdata else None
-
-def shortcut_name(root):
-    return "LineGuard-watch-%s.lnk" % hashlib.sha1(norm_path(root).encode("utf-8")).hexdigest()[:10]
-
-def _ps_quote(value):
-    return "'" + str(value).replace("'", "''") + "'"
-
-def _win_start_arg(value):
-    text = str(value)
-    if text == "" or any(ch in text for ch in ' \t"'):
-        return '"' + text.replace('"', '\\"') + '"'
-    return text
-
-def create_startup_shortcut(root):
-    if not is_windows():
-        print("非 Windows，跳过启动快捷方式。")
-        return None
-    folder = startup_dir()
-    if not folder:
-        raise GuardError("无法定位 Windows 启动文件夹")
-    os.makedirs(folder, exist_ok=True)
-    lnk = os.path.join(folder, shortcut_name(root))
-    target = self_argv()[0]
-    if is_frozen():
-        args = 'watch --root "%s"' % os.path.abspath(root)
-    else:
-        args = '"%s" watch --root "%s"' % (os.path.abspath(__file__), os.path.abspath(root))
-    ps = ("$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut(%s); "
-          "$s.TargetPath = %s; $s.Arguments = %s; $s.WorkingDirectory = %s; "
-          "$s.WindowStyle = 7; $s.Save()") % (
-              _ps_quote(lnk), _ps_quote(target), _ps_quote(args), _ps_quote(os.path.abspath(root)))
-    proc = subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if proc.returncode != 0 or not os.path.isfile(lnk):
-        detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
-        raise GuardError("创建启动快捷方式失败: %s" % (detail or lnk))
-    print("已创建启动快捷方式: %s" % lnk)
-    return lnk
-
-def start_watch_process(root):
-    root_abs = os.path.abspath(root)
-    argv = self_argv() + ["watch", "--root", root_abs]
-    log_path = watch_log_path(root)
-    if is_windows():
-        # Start-Process 使用独立控制台，且不把安装器的 stdout/stderr 管道交给 watch。
-        arg_items = ",".join(_ps_quote(_win_start_arg(a)) for a in argv[1:])
-        ps = (
-            "$ErrorActionPreference = 'Stop'; "
-            "$env:PYINSTALLER_RESET_ENVIRONMENT = '1'; "
-            "Get-ChildItem Env: | Where-Object { $_.Name -like '_PYI*' -or $_.Name -like '_MEIPASS*' } | "
-            "ForEach-Object { Remove-Item -LiteralPath ('Env:' + $_.Name) -ErrorAction SilentlyContinue }; "
-            "$p = Start-Process -FilePath %s -ArgumentList @(%s) -WorkingDirectory %s "
-            "-WindowStyle Normal -PassThru; "
-            "if ($null -eq $p) { throw 'Start-Process 未返回进程' }; "
-            "[Console]::Out.Write($p.Id)"
-        ) % (_ps_quote(argv[0]), arg_items, _ps_quote(root_abs))
-        launched = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-             "-WindowStyle", "Hidden", "-Command", ps],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            cwd=root_abs, stdin=subprocess.DEVNULL,
-        )
-        if launched.returncode != 0:
-            detail = ((launched.stdout or "") + (launched.stderr or "")).strip()
-            raise GuardError("启动保存监听失败: %s" % (detail or launched.returncode))
-        raw = (launched.stdout or "").strip()
-        try:
-            pid = int(raw.splitlines()[-1].strip())
-        except (TypeError, ValueError, IndexError):
-            raise GuardError("启动保存监听失败: 未能取得 PID (%s)" % raw)
-    else:
-        proc = subprocess.Popen(argv, cwd=root_abs, stdin=subprocess.DEVNULL, start_new_session=True)
-        _BG_PROCS.append(proc)
-        pid = proc.pid
-    state = os.path.join(root, STATE_DIR)
-    os.makedirs(state, exist_ok=True)
-    with open(os.path.join(state, "watch.pid"), "w", encoding="utf-8") as fh:
-        fh.write(str(pid))
-    print("已启动保存监听进程 PID %s（可见控制台）" % pid)
-    print("watch 日志: %s" % log_path)
-    return pid
-
 def ensure_state_dir(root):
     state = os.path.join(root, STATE_DIR)
     os.makedirs(state, exist_ok=True)
@@ -843,7 +563,7 @@ def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevate
         start_watch_process(root)
         watch_status = "started"
     if shortcut and watch:
-        create_startup_shortcut(root)
+        create_logon_task(root)
         shortcut_status = "created"
     acl_status = "skipped"
     if acl:
@@ -862,7 +582,7 @@ def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevate
     print("watch: %s" % watch_status)
     if watch:
         print("watch 日志: %s" % watch_log_path(root))
-    print("shortcut: %s" % shortcut_status)
+    print("logon-task: %s" % shortcut_status)
     print("ACL: %s" % acl_status)
     print("退出码: 0")
     return 0
@@ -879,18 +599,15 @@ def cmd_uninstall(root):
         for path in protected_paths(root):
             reset_acl(path)
         reset_acl(os.path.join(root, STATE_DIR))
-    pid_path = os.path.join(root, STATE_DIR, "watch.pid")
+    pid_path = watch_pid_path(root)
     if os.path.isfile(pid_path):
         try:
             pid = int(open(pid_path, "r", encoding="utf-8").read().strip())
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+            kill_watch_tree(pid)
         except Exception:
             pass
-    folder = startup_dir()
-    if folder:
-        lnk = os.path.join(folder, shortcut_name(root))
-        if os.path.isfile(lnk):
-            os.remove(lnk)
+    remove_logon_task(root)
+    remove_startup_shortcut(root)
     hook = find_hook_path(root)
     if hook and os.path.isfile(hook):
         try:
@@ -925,6 +642,9 @@ def build_parser():
     p_watch.add_argument("--root", default=".")
     p_watch.add_argument("--once", action="store_true")
     p_watch.add_argument("--interval", type=float, default=WATCH_INTERVAL)
+    p_watch.add_argument("--hidden", action="store_true", help="隐藏控制台，在后台监控")
+    p_watch.add_argument("--no-elevate", action="store_true", help=argparse.SUPPRESS)
+    p_watch.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     p_inst = sub.add_parser("install", help="安装到项目根目录")
     p_inst.add_argument("--root", default=None)
     p_inst.add_argument("--no-elevate", action="store_true", help=argparse.SUPPRESS)
@@ -981,7 +701,27 @@ def main(argv=None):
         if ns.command == "check":
             return cmd_check(resolve_check_root(ns.root), staged=ns.staged, files=ns.files)
         if ns.command == "watch":
-            return cmd_watch(resolve_check_root(ns.root), once=ns.once, interval=ns.interval)
+            root = resolve_check_root(ns.root)
+            if is_windows() and (not ns.no_elevate) and (not is_admin()):
+                if ns.elevated:
+                    raise GuardError("提权后仍无管理员权限，watch 已中止")
+                extra = ["watch", "--root", root, "--elevated"]
+                if ns.once:
+                    extra.append("--once")
+                if ns.hidden:
+                    extra.append("--hidden")
+                if float(ns.interval) != float(WATCH_INTERVAL):
+                    extra.extend(["--interval", str(ns.interval)])
+                nshow = 0 if ns.hidden else 1
+                if ns.once:
+                    return elevate_and_wait(
+                        extra, cancel_message="UAC 提权被取消或失败，watch 已中止", nshow=nshow)
+                elevate_detached(extra, nshow=nshow)
+                print("已请求管理员权限启动 watch。")
+                return 0
+            if ns.elevated and is_windows() and not is_admin():
+                raise GuardError("提权后仍无管理员权限，watch 已中止")
+            return cmd_watch(root, once=ns.once, interval=ns.interval, hidden=ns.hidden)
         if ns.command == "install":
             return cmd_install(default_root(ns.root), elevate=not ns.no_elevate, acl=not ns.no_acl,
                                watch=not ns.no_watch, shortcut=not (ns.no_shortcut or ns.no_watch),

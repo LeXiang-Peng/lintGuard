@@ -1,0 +1,573 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""LineGuard Windows/安装辅助：路径校验、UAC、ACL、计划任务与后台 watch。"""
+from __future__ import annotations
+
+import ctypes, hashlib, os, subprocess, sys
+from ctypes import wintypes
+
+CONFIG_NAME = ".lineguard.json"
+STATE_DIR = ".lineguard"
+OLD_HOOK_NAME = "pre-commit.lineguard.bak"
+_BG_PROCS = []
+
+def is_windows():
+    return os.name == "nt"
+
+def is_frozen():
+    return bool(getattr(sys, "frozen", False))
+
+def _entry_script():
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), "lineguard.py"))
+
+def self_argv():
+    if is_frozen():
+        return [os.path.abspath(sys.executable)]
+    return [sys.executable, _entry_script()]
+
+def program_dir():
+    return os.path.dirname(os.path.abspath(sys.executable if is_frozen() else _entry_script()))
+
+def norm_path(path):
+    path = os.path.abspath(os.path.expandvars(os.path.expanduser(str(path))))
+    if is_windows():
+        path = os.path.normcase(path)
+    return path.rstrip("\\/") or path
+
+class GuardError(Exception):
+    def __init__(self, message, code=2):
+        super().__init__(message)
+        self.code = code
+
+def _run_git(root, args):
+    try:
+        return subprocess.run(["git", "-C", root] + list(args), capture_output=True)
+    except (FileNotFoundError, OSError):
+        class _MissingGit(object):
+            returncode, stdout, stderr = 127, b"", b"git not found"
+        return _MissingGit()
+
+def _is_git_repo(root):
+    proc = _run_git(root, ["rev-parse", "--is-inside-work-tree"])
+    return proc.returncode == 0 and proc.stdout.decode("utf-8", "replace").strip() == "true"
+
+def _desktop_candidates():
+    found = []
+    if is_windows():
+        try:
+            buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
+            for csidl in (0x10, 0):
+                if ctypes.windll.shell32.SHGetFolderPathW(None, csidl, None, 0, buf) == 0:
+                    found.append(buf.value)
+        except Exception:
+            pass
+        try:
+            import winreg
+            key = winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            )
+            try:
+                val, _ = winreg.QueryValueEx(key, "Desktop")
+                found.append(os.path.expandvars(val))
+            finally:
+                winreg.CloseKey(key)
+        except Exception:
+            pass
+    home = os.environ.get("USERPROFILE") or os.path.expanduser("~")
+    extras = [os.path.join(home, "Desktop"), os.path.join(home, "OneDrive", "Desktop"),
+              os.path.join(home, "OneDrive", "桌面")]
+    for env_name in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        base = os.environ.get(env_name)
+        if base:
+            extras.extend([os.path.join(base, "Desktop"), os.path.join(base, "桌面")])
+    found.extend(extras)
+    result, seen = [], set()
+    for item in found:
+        if item:
+            n = norm_path(item)
+            if n not in seen:
+                seen.add(n)
+                result.append(n)
+    return result
+
+def is_drive_root(path):
+    raw = os.path.abspath(path)
+    drive, tail = os.path.splitdrive(raw)
+    if drive and tail in ("\\", "/", ""):
+        return True
+    drive, tail = os.path.splitdrive(norm_path(path))
+    return bool(drive) and tail in ("\\", "/", "")
+
+def is_unc_root(path):
+    raw = os.path.abspath(path).replace("/", "\\")
+    if not raw.startswith("\\\\"):
+        raw = str(path).replace("/", "\\")
+        if not raw.startswith("\\\\"):
+            return False
+    parts = [p for p in raw.rstrip("\\").split("\\") if p]
+    return len(parts) <= 2
+
+def is_desktop_itself(path):
+    return norm_path(path) in set(_desktop_candidates())
+
+def validate_install_root(path):
+    if not path or not str(path).strip():
+        raise GuardError("安装路径为空")
+    abs_path = os.path.abspath(path)
+    if not os.path.isdir(abs_path):
+        raise GuardError("安装路径不存在或不是目录: %s" % abs_path)
+    if is_drive_root(abs_path):
+        raise GuardError("拒绝安装到磁盘根目录: %s" % abs_path)
+    if is_unc_root(abs_path):
+        raise GuardError("拒绝安装到 UNC 共享根目录: %s" % abs_path)
+    if is_desktop_itself(abs_path):
+        raise GuardError("拒绝安装到桌面目录本身: %s（允许桌面下的子文件夹）" % abs_path)
+    return abs_path
+
+def is_admin():
+    if not is_windows():
+        return bool(getattr(os, "geteuid", lambda: 1)() == 0)
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+class SHELLEXECUTEINFOW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG), ("hwnd", wintypes.HWND),
+        ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+        ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
+        ("lpIDList", ctypes.c_void_p), ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+        ("dwHotKey", wintypes.DWORD), ("hIcon", wintypes.HANDLE), ("hProcess", wintypes.HANDLE),
+    ]
+
+def _runas_target(extra_args):
+    if is_frozen():
+        return os.path.abspath(sys.executable), subprocess.list2cmdline(extra_args)
+    return sys.executable, subprocess.list2cmdline([_entry_script()] + list(extra_args))
+
+def _raise_runas_error(err, cancel_message):
+    raise GuardError(cancel_message if err in (1223, 5)
+                     else "无法请求管理员权限 (WinError %s)" % err)
+
+def elevate_and_wait(extra_args, cancel_message=None, nshow=1):
+    if not is_windows():
+        raise GuardError("当前系统不支持 UAC 提权")
+    file_, params = _runas_target(extra_args)
+    info = SHELLEXECUTEINFOW()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = 0x00000040
+    info.lpVerb = "runas"
+    info.lpFile = file_
+    info.lpParameters = params
+    info.lpDirectory = program_dir()
+    info.nShow = int(nshow)
+    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)):
+        _raise_runas_error(ctypes.GetLastError(),
+                           cancel_message or "UAC 提权被取消或失败，安装已中止")
+    if not info.hProcess:
+        raise GuardError("提权进程未能启动")
+    ctypes.windll.kernel32.WaitForSingleObject(info.hProcess, 0xFFFFFFFF)
+    code = wintypes.DWORD()
+    ctypes.windll.kernel32.GetExitCodeProcess(info.hProcess, ctypes.byref(code))
+    ctypes.windll.kernel32.CloseHandle(info.hProcess)
+    return int(code.value)
+
+def elevate_detached(extra_args, cancel_message=None, nshow=1):
+    if not is_windows():
+        raise GuardError("当前系统不支持 UAC 提权")
+    file_, params = _runas_target(extra_args)
+    info = SHELLEXECUTEINFOW()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = 0x00000040
+    info.lpVerb = "runas"
+    info.lpFile = file_
+    info.lpParameters = params
+    info.lpDirectory = program_dir()
+    info.nShow = int(nshow)
+    if not ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(info)):
+        _raise_runas_error(ctypes.GetLastError(),
+                           cancel_message or "UAC 提权被取消或失败，watch 已中止")
+    if info.hProcess:
+        ctypes.windll.kernel32.CloseHandle(info.hProcess)
+    return 0
+
+def _icacls(args):
+    proc = subprocess.run(["icacls"] + args, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
+        raise GuardError("ACL 设置失败: icacls %s\n%s" % (" ".join(args), detail))
+    return proc
+
+def apply_acl(path):
+    if not os.path.exists(path):
+        return
+    is_dir = os.path.isdir(path)
+    oi = "(OI)(CI)" if is_dir else ""
+    _icacls([path, "/inheritance:r"])
+    names = ["Everyone", "Authenticated Users", "Users"]
+    user = os.environ.get("USERNAME")
+    domain = os.environ.get("USERDOMAIN")
+    if user:
+        names.append(user)
+        if domain:
+            names.append("%s\\%s" % (domain, user))
+    for name in names:
+        subprocess.run(["icacls", path, "/remove:g", name], capture_output=True)
+        subprocess.run(["icacls", path, "/remove:d", name], capture_output=True)
+    _icacls([path, "/grant:r", "Administrators:%sF" % oi, "SYSTEM:%sF" % oi, "Users:%sRX" % oi])
+    proc = subprocess.run(["icacls", path, "/setowner", "Administrators"],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
+        raise GuardError("ACL 设置失败: 无法将所有者改为 Administrators\n%s" % detail)
+    _icacls([path, "/setintegritylevel", "(OI)(CI)High" if is_dir else "High"])
+
+def reset_acl(path, recursive=True):
+    if not os.path.exists(path):
+        return
+    args_reset = [path, "/reset", "/C"]
+    args_grant_tail = ["/C"]
+    if recursive:
+        args_reset.append("/T")
+        args_grant_tail.append("/T")
+    subprocess.run(["icacls"] + args_reset, capture_output=True)
+    subprocess.run(["icacls", path, "/remove:d", "Users"], capture_output=True)
+    user = os.environ.get("USERNAME") or "Users"
+    subprocess.run(["icacls", path, "/grant", "%s:(F)" % user] + args_grant_tail, capture_output=True)
+    level = "(OI)(CI)Medium" if os.path.isdir(path) else "Medium"
+    args_il = [path, "/setintegritylevel", level, "/C"]
+    if recursive:
+        args_il.append("/T")
+    subprocess.run(["icacls"] + args_il, capture_output=True)
+
+def find_hook_path(root):
+    if not _is_git_repo(root):
+        return None
+    proc = _run_git(root, ["rev-parse", "--git-path", "hooks"])
+    if proc.returncode != 0:
+        return None
+    hooks = proc.stdout.decode("utf-8", "replace").strip()
+    if not os.path.isabs(hooks):
+        hooks = os.path.join(root, hooks)
+    return os.path.join(os.path.abspath(hooks), "pre-commit")
+
+def protected_paths(root):
+    paths = [os.path.join(root, CONFIG_NAME), os.path.join(root, STATE_DIR),
+             os.path.join(root, "LineGuard.exe")]
+    if is_frozen():
+        paths.append(os.path.abspath(sys.executable))
+    hook = find_hook_path(root)
+    if hook:
+        paths.append(hook)
+        bak = os.path.join(os.path.dirname(hook), OLD_HOOK_NAME)
+        if os.path.exists(bak):
+            paths.append(bak)
+    state = os.path.join(root, STATE_DIR)
+    if os.path.isdir(state):
+        for dirpath, _dirs, filenames in os.walk(state):
+            paths.append(dirpath)
+            paths.extend(os.path.join(dirpath, name) for name in filenames)
+    uniq, seen = [], set()
+    for p in paths:
+        n = norm_path(p)
+        if n not in seen and os.path.exists(p):
+            seen.add(n)
+            uniq.append(p)
+    return uniq
+
+def watch_log_path(root):
+    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    digest = hashlib.sha1(norm_path(root).encode("utf-8")).hexdigest()[:10]
+    return os.path.join(base, "LineGuard", "logs", "watch-%s.log" % digest)
+
+def watch_pid_path(root):
+    return os.path.join(os.path.abspath(root), STATE_DIR, "watch.pid")
+
+SW_HIDE = 0
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+TH32CS_SNAPPROCESS = 0x00000002
+
+class PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+def process_image_path(pid):
+    if not is_windows() or not pid:
+        return None
+    handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return None
+    try:
+        buf = ctypes.create_unicode_buffer(32768)
+        size = wintypes.DWORD(32768)
+        if ctypes.windll.kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return buf.value
+    except Exception:
+        return None
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)
+    return None
+
+def parent_pid_of(pid):
+    if not is_windows() or not pid:
+        return None
+    snap = ctypes.windll.kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snap in (0, -1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+        return None
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if not ctypes.windll.kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            return None
+        target = int(pid)
+        while True:
+            if int(entry.th32ProcessID) == target:
+                ppid = int(entry.th32ParentProcessID)
+                return ppid if ppid and ppid != target else None
+            if not ctypes.windll.kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                return None
+    except Exception:
+        return None
+    finally:
+        ctypes.windll.kernel32.CloseHandle(snap)
+
+def watch_tree_root_pid(pid):
+    current = int(pid)
+    # 仅 PyInstaller onefile 需要上溯：父子进程映像同为 LineGuard.exe。
+    # 源码运行时父进程也可能是 python.exe，不能按同名映像爬升。
+    if not (is_windows() and is_frozen()):
+        return current
+    image = process_image_path(current)
+    seen = set()
+    while current and current not in seen:
+        seen.add(current)
+        ppid = parent_pid_of(current)
+        if not ppid:
+            break
+        parent_image = process_image_path(ppid)
+        if image and parent_image and norm_path(parent_image) == norm_path(image):
+            current = ppid
+            continue
+        break
+    return current
+
+def console_is_independent():
+    if not is_windows():
+        return False
+    try:
+        kernel32 = ctypes.windll.kernel32
+        buf = (wintypes.DWORD * 64)()
+        count = int(kernel32.GetConsoleProcessList(buf, 64) or 0)
+        if count <= 0:
+            return False
+        own = norm_path(sys.executable)
+        for i in range(min(count, 64)):
+            pid = int(buf[i])
+            image = process_image_path(pid)
+            if not image:
+                if pid != os.getpid():
+                    return False
+                continue
+            if norm_path(image) != own:
+                return False
+        return True
+    except Exception:
+        return False
+
+def hide_own_console():
+    if not is_windows():
+        return False
+    try:
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+        if not hwnd:
+            return False
+        if not console_is_independent():
+            return False
+        ctypes.windll.user32.ShowWindow(hwnd, SW_HIDE)
+        return True
+    except Exception:
+        return False
+
+def write_watch_pid(root, pid=None):
+    state = os.path.join(os.path.abspath(root), STATE_DIR)
+    os.makedirs(state, exist_ok=True)
+    value = int(pid if pid is not None else os.getpid())
+    if is_windows():
+        value = watch_tree_root_pid(value)
+    with open(watch_pid_path(root), "w", encoding="utf-8") as fh:
+        fh.write(str(value))
+    return value
+
+def kill_watch_tree(pid):
+    if not pid:
+        return
+    targets = []
+    try:
+        targets.append(watch_tree_root_pid(int(pid)))
+    except Exception:
+        pass
+    targets.append(int(pid))
+    seen = set()
+    for target in targets:
+        if target in seen:
+            continue
+        seen.add(target)
+        subprocess.run(["taskkill", "/PID", str(target), "/T", "/F"], capture_output=True)
+
+def startup_dir():
+    appdata = os.environ.get("APPDATA")
+    return os.path.join(appdata, r"Microsoft\Windows\Start Menu\Programs\Startup") if appdata else None
+
+def watch_id_hash(root):
+    return hashlib.sha1(norm_path(root).encode("utf-8")).hexdigest()[:10]
+
+def shortcut_name(root):
+    return "LineGuard-watch-%s.lnk" % watch_id_hash(root)
+
+def watch_task_name(root):
+    return "LineGuard-watch-%s" % watch_id_hash(root)
+
+def _ps_quote(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+def _win_start_arg(value):
+    text = str(value)
+    if text == "" or any(ch in text for ch in ' \t"'):
+        return '"' + text.replace('"', '\\"') + '"'
+    return text
+
+def current_user_id():
+    user = os.environ.get("USERNAME") or ""
+    domain = os.environ.get("USERDOMAIN") or os.environ.get("COMPUTERNAME") or ""
+    if domain and user:
+        return "%s\\%s" % (domain, user)
+    return user
+
+def remove_startup_shortcut(root):
+    folder = startup_dir()
+    if not folder:
+        return
+    lnk = os.path.join(folder, shortcut_name(root))
+    if os.path.isfile(lnk):
+        try:
+            os.remove(lnk)
+            print("已删除旧启动快捷方式: %s" % lnk)
+        except OSError as exc:
+            print("无法删除旧启动快捷方式 %s: %s" % (lnk, exc))
+
+def remove_logon_task(root):
+    if not is_windows():
+        return
+    name = watch_task_name(root)
+    subprocess.run(["schtasks", "/Delete", "/TN", name, "/F"],
+                   capture_output=True, text=True, encoding="utf-8", errors="replace")
+    ps = ("$t = Get-ScheduledTask -TaskName %s -ErrorAction SilentlyContinue; "
+          "if ($t) { Unregister-ScheduledTask -TaskName %s -Confirm:$false }") % (
+              _ps_quote(name), _ps_quote(name))
+    subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                   capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+def watch_task_argument(root):
+    root_abs = os.path.abspath(root)
+    if is_frozen():
+        return 'watch --root "%s" --hidden' % root_abs
+    return '"%s" watch --root "%s" --hidden' % (_entry_script(), root_abs)
+
+def create_logon_task(root):
+    if not is_windows():
+        print("非 Windows，跳过登录计划任务。")
+        return None
+    if not is_admin():
+        raise GuardError("创建最高权限登录计划任务需要管理员权限")
+    name = watch_task_name(root)
+    root_abs = os.path.abspath(root)
+    execute = self_argv()[0]
+    argument = watch_task_argument(root_abs)
+    user_id = current_user_id()
+    if not user_id:
+        raise GuardError("无法确定当前用户，不能创建登录计划任务")
+    ps = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$action = New-ScheduledTaskAction -Execute %s -Argument %s -WorkingDirectory %s; "
+        "$trigger = New-ScheduledTaskTrigger -AtLogOn -User %s; "
+        "$principal = New-ScheduledTaskPrincipal -UserId %s -LogonType Interactive -RunLevel Highest; "
+        "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries "
+        "-DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); "
+        "Register-ScheduledTask -TaskName %s -Action $action -Trigger $trigger "
+        "-Principal $principal -Settings $settings -Force | Out-Null; "
+        "$task = Get-ScheduledTask -TaskName %s -ErrorAction Stop; "
+        "if ($task.Principal.RunLevel.ToString() -ne 'Highest') { throw 'RunLevel 不是 Highest' }"
+    ) % (_ps_quote(execute), _ps_quote(argument), _ps_quote(root_abs),
+         _ps_quote(user_id), _ps_quote(user_id), _ps_quote(name), _ps_quote(name))
+    proc = subprocess.run(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
+        raise GuardError("创建登录计划任务失败: %s" % (detail or name))
+    print("已创建最高权限登录计划任务: %s" % name)
+    remove_startup_shortcut(root)
+    return name
+
+def start_watch_process(root, no_elevate=None):
+    root_abs = os.path.abspath(root)
+    if no_elevate is None:
+        no_elevate = not is_admin()
+    argv = self_argv() + ["watch", "--root", root_abs, "--hidden"]
+    if no_elevate:
+        argv.append("--no-elevate")
+    log_path = watch_log_path(root)
+    if is_windows():
+        # Start-Process 隐藏启动独立进程，且不把安装器的 stdout/stderr 管道交给 watch。
+        arg_items = ",".join(_ps_quote(_win_start_arg(a)) for a in argv[1:])
+        ps = (
+            "$ErrorActionPreference = 'Stop'; "
+            "$env:PYINSTALLER_RESET_ENVIRONMENT = '1'; "
+            "Get-ChildItem Env: | Where-Object { $_.Name -like '_PYI*' -or $_.Name -like '_MEIPASS*' } | "
+            "ForEach-Object { Remove-Item -LiteralPath ('Env:' + $_.Name) -ErrorAction SilentlyContinue }; "
+            "$p = Start-Process -FilePath %s -ArgumentList @(%s) -WorkingDirectory %s "
+            "-WindowStyle Hidden -PassThru; "
+            "if ($null -eq $p) { throw 'Start-Process 未返回进程' }; "
+            "[Console]::Out.Write($p.Id)"
+        ) % (_ps_quote(argv[0]), arg_items, _ps_quote(root_abs))
+        launched = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-WindowStyle", "Hidden", "-Command", ps],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            cwd=root_abs, stdin=subprocess.DEVNULL,
+        )
+        if launched.returncode != 0:
+            detail = ((launched.stdout or "") + (launched.stderr or "")).strip()
+            raise GuardError("启动保存监听失败: %s" % (detail or launched.returncode))
+        raw = (launched.stdout or "").strip()
+        try:
+            pid = int(raw.splitlines()[-1].strip())
+        except (TypeError, ValueError, IndexError):
+            raise GuardError("启动保存监听失败: 未能取得 PID (%s)" % raw)
+    else:
+        proc = subprocess.Popen(argv, cwd=root_abs, stdin=subprocess.DEVNULL, start_new_session=True)
+        _BG_PROCS.append(proc)
+        pid = proc.pid
+    try:
+        write_watch_pid(root, pid)
+    except OSError:
+        state = os.path.join(root, STATE_DIR)
+        os.makedirs(state, exist_ok=True)
+        with open(watch_pid_path(root), "w", encoding="utf-8") as fh:
+            fh.write(str(pid))
+    print("已在后台启动保存监听进程 PID %s" % pid)
+    print("watch 日志: %s" % log_path)
+    return pid
+
