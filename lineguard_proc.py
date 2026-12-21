@@ -32,8 +32,13 @@ def pid_is_alive(pid):
     handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
     if not handle:
         return False
-    ctypes.windll.kernel32.CloseHandle(handle)
-    return True
+    try:
+        code = wintypes.DWORD()
+        if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return False
+        return int(code.value) == 259
+    finally:
+        ctypes.windll.kernel32.CloseHandle(handle)
 
 
 def parse_cmdline(cmdline):
@@ -184,7 +189,7 @@ def list_watch_pids(root, exclude_pid=None):
     if file_pid and file_pid not in exclude and pid_is_alive(file_pid):
         cmd = process_command_line(file_pid)
         watch_root = cmdline_watch_root(cmd) if cmd else None
-        if (not cmd) or watch_root is None or watch_root == "" or same_root(watch_root, root_abs):
+        if (not cmd) or watch_root == "" or same_root(watch_root, root_abs):
             found.append(file_pid)
     for pid, cmd in iter_candidate_processes():
         if pid in exclude or pid in found or not cmd:

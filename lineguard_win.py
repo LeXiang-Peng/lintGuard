@@ -134,6 +134,34 @@ def is_admin():
     except Exception:
         return False
 
+UAC_PROMPT_SUPPRESSED_MSG = (
+    "Windows UAC 提示当前被关闭（ConsentPromptBehaviorAdmin=0），"
+    "LineGuard 不会静默自动提权。请到 Windows‘更改用户账户控制设置’启用提示后重试。"
+)
+
+def uac_prompt_suppressed():
+    """True when Windows would silently elevate instead of showing a UAC prompt."""
+    if not is_windows():
+        return False
+    try:
+        import winreg
+        key = winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+        )
+        try:
+            enable_lua, _ = winreg.QueryValueEx(key, "EnableLUA")
+            consent, _ = winreg.QueryValueEx(key, "ConsentPromptBehaviorAdmin")
+        finally:
+            winreg.CloseKey(key)
+        return int(enable_lua) == 0 or int(consent) == 0
+    except Exception:
+        return False
+
+def _ensure_uac_prompt_available():
+    if uac_prompt_suppressed():
+        raise GuardError(UAC_PROMPT_SUPPRESSED_MSG)
+
 class SHELLEXECUTEINFOW(ctypes.Structure):
     _fields_ = [
         ("cbSize", wintypes.DWORD), ("fMask", wintypes.ULONG), ("hwnd", wintypes.HWND),
@@ -155,6 +183,7 @@ def _raise_runas_error(err, cancel_message):
 def elevate_and_wait(extra_args, cancel_message=None, nshow=1):
     if not is_windows():
         raise GuardError("当前系统不支持 UAC 提权")
+    _ensure_uac_prompt_available()
     file_, params = _runas_target(extra_args)
     info = SHELLEXECUTEINFOW()
     info.cbSize = ctypes.sizeof(info)
@@ -178,6 +207,7 @@ def elevate_and_wait(extra_args, cancel_message=None, nshow=1):
 def elevate_detached(extra_args, cancel_message=None, nshow=1):
     if not is_windows():
         raise GuardError("当前系统不支持 UAC 提权")
+    _ensure_uac_prompt_available()
     file_, params = _runas_target(extra_args)
     info = SHELLEXECUTEINFOW()
     info.cbSize = ctypes.sizeof(info)
