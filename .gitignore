@@ -1,0 +1,20 @@
+# Local LineGuard installation state
+.lineguard/
+.lineguard.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller intermediate output
+build/
+*.spec
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
