@@ -526,22 +526,9 @@ def kill_watch_tree(pid):
         subprocess.run(["taskkill", "/PID", str(target), "/T", "/F"], capture_output=True)
 
 def kill_watch_instances(root):
-    """Stop orphaned PyInstaller watch children (including SYSTEM tasks)."""
-    if not is_windows():
-        return
-    root_abs = os.path.abspath(root)
-    ps = (
-        "$root = %s; "
-        "Get-CimInstance Win32_Process -Filter \"Name='LineGuard.exe'\" | "
-        "Where-Object { $_.CommandLine -and ("
-        "$_.CommandLine -like ('*--root \"' + $root + '\"*') -or "
-        "$_.CommandLine -like ('*--root ' + $root + ' --hidden*') -or "
-        "$_.CommandLine -like ('*--root ' + $root + ' --once*')"
-        ") } | ForEach-Object { taskkill /PID $_.ProcessId /T /F | Out-Null }"
-    ) % _ps_quote(root_abs)
-    subprocess.run(
-        ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
-        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    """Stop watch processes for this root; do not match install/stop/uninstall."""
+    from lineguard_proc import kill_matching_watch_instances
+    return kill_matching_watch_instances(root)
 
 def startup_dir():
     appdata = os.environ.get("APPDATA")

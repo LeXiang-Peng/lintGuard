@@ -45,7 +45,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 2. 把 `LineGuard.exe` 放到**目标项目根目录**（桌面下的子文件夹或磁盘下的子文件夹可以；桌面目录本身、磁盘根目录、UNC 共享根目录会被拒绝）。
 3. **以管理员身份运行 `LineGuard.exe`**：右键选择“以管理员身份运行”，或双击后在 UAC 提示中点击“是”。安装完成后会打印摘要，无需再手动运行。
 
-> 安装器需要管理员权限来安装 hook、启动监听、清理旧版 `.lineguard.json` 并设置 ACL/高完整性保护；取消 UAC 会报错退出。安装器控制台会显示安装摘要，`watch` 在后台隐藏运行。`check` 不需要管理员权限。`watch` 需要管理员权限：非管理员启动时会请求 UAC 并以管理员重新运行，取消 UAC 会报错退出。停止、结束或卸载监控进程需要管理员权限。
+> 安装器需要管理员权限来安装 hook、启动监听、清理旧版 `.lineguard.json` 并设置 ACL/高完整性保护；取消 UAC 会报错退出。安装器控制台会显示安装摘要，`watch` 在后台隐藏运行。`check` 不需要管理员权限。`watch` 需要管理员权限：非管理员启动时会请求 UAC 并以管理员重新运行，取消 UAC 会报错退出。若该目录已有保存监听在运行，安装或再次启动 `watch` 会拒绝并提示先执行 `LineGuard.exe stop`。停止监听、结束进程或卸载需要管理员权限；非管理员运行 `stop` 时会自动请求 UAC。
 
 安装器会自动完成：
 
@@ -89,11 +89,12 @@ LineGuard: 通过（检查 1 个文件）
 | 1000 行硬上限 | 默认 1000 行通过，1001 行失败；源码配置不能调高超过 1000 |
 | 内置规范 | git 冲突标记、行尾空白、文件末尾缺少换行（空文件除外） |
 | 暂存区检查 | `check --staged` 使用 git index 内容，避免工作区已改短但暂存区仍超限 |
-| 保存监听 | 开机自启/系统级启动任务（AtStartup，SYSTEM）；开机未登录也监控。后台隐藏运行，无窗口。Windows 下事件驱动监听保存，空闲不遍历项目；有活动用户会话时违规弹窗可关闭，并始终追加根目录日期错误日志。停止/结束/卸载需管理员 |
+| 保存监听 | 开机自启/系统级启动任务（AtStartup，SYSTEM）；开机未登录也监控。后台隐藏运行，无窗口。Windows 下事件驱动监听保存，空闲不遍历项目；有活动用户会话时违规弹窗可关闭，并始终追加根目录日期错误日志。已有监听时拒绝再启动，须管理员先 `stop`。停止/结束/卸载需管理员 |
 | 扩展名保护 | 默认开启。监控代码文件被改成不同扩展名时，按 inode 自动恢复原路径；原路径已被占用则不覆盖，只记录问题。同扩展名重命名允许。关闭需改 `PROTECT_EXTENSION_RENAME` 并重新打包 |
 | 提交拦截 | git `pre-commit` 与 `prepare-commit-msg` hook 在违规时返回非零退出码；普通 `--no-verify` 仍会被后者拦截 |
 | 规则扩展 | 打包前在 `lineguard_config.py` 中设置 `rules`、`regex_rules`、`external_commands` |
 | 可复现安装 | 无参数 exe 自动安装；`--no-elevate`/`--no-acl` 等隐藏开关用于测试 |
+| 停止监听 | `LineGuard.exe stop` 只停止当前 watch 与正在运行的开机任务实例，保留 hook、ACL、任务注册和配置；下次开机任务仍会启动 |
 | 管理员卸载 | `LineGuard.exe uninstall` 清理 hook、旧版配置文件、监听、开机自启/系统级启动任务（AtStartup，SYSTEM）和 ACL |
 
 ## 源码配置（打包前）
@@ -198,6 +199,8 @@ LineGuard.exe check --root D:\work\my-project
 LineGuard.exe check --staged
 LineGuard.exe check --files src\app.py
 LineGuard.exe watch
+LineGuard.exe stop
+LineGuard.exe stop --root D:\work\my-project
 LineGuard.exe uninstall
 ```
 
@@ -210,14 +213,15 @@ LineGuard.exe uninstall
 ## 安装细节
 
 - 无参数运行 = 安装到 exe 所在目录。
-- 重复点击 `LineGuard.exe` 会先停止旧的 watch，再启动新的 watch，无需手动关闭旧监控。
+- 若检测到该目录已有保存监听在运行，安装器或再次启动的 `watch` 会拒绝启动，不会自动关闭旧监听。请先以管理员身份运行 `LineGuard.exe stop`（非管理员会自动请求 UAC），再重新安装或启动。
 - 安装器控制台已禁用 QuickEdit（选择模式），鼠标点击不会让安装暂停；旧版本若窗口标题变成“选择 …”，按 Enter/Esc 恢复后更新到当前版本。
 - 安装器需要以管理员身份运行（右键“以管理员身份运行”或双击后允许 UAC 提权）；取消 UAC 会报错退出。
 - `watch` 需要管理员权限。非管理员运行 `watch` 时会请求 UAC 并以管理员重新启动；取消 UAC 会报错退出。`--once` 会等待提权后的进程并返回其退出码。
 - 安装后与开机自启/系统级启动任务（AtStartup，SYSTEM）的 `watch` 使用 `--hidden`，在后台隐藏运行，不显示黑窗口或任何控制台窗口。手动前台运行 `watch`（不带 `--hidden`）仍可在当前控制台调试，违规信息输出到控制台。
 - 隐藏后台模式发现违规时，用独立线程提示：有活动用户会话时弹出标题为 `LineGuard` 的错误窗口，内容包括项目根目录、前几条 FAIL 摘要和错误日志路径；点击“确定”即可关闭。SYSTEM 在会话 0 运行时，弹窗发送到当前活动控制台会话。无用户会话时跳过弹窗，只写日期错误日志。弹窗不阻塞监控主循环，同一批错误不会重复弹出，错误内容变化后会再次提示。测试或自动场景可用隐藏开关 `--no-notify` 关闭弹窗。
 - Windows 下 `watch` 使用目录变更通知等待文件新增、改名、大小或最后写入变化，只在真正变化后扫描并检查；空闲时不按间隔遍历项目。非 Windows 或系统 API 失败时回退为轮询。`--interval` 用于回退轮询和变更后的短暂合并等待。
-- 停止、结束（`Stop-Process` / 结束进程）或卸载监控需要管理员权限。
+- 停止监听请运行 `LineGuard.exe stop`。`stop` 只结束当前 watch 进程和正在运行的 SYSTEM 任务实例，删除 `watch.pid`，不卸载 hooks、ACL、任务注册或配置；下次开机任务仍会启动。彻底移除请用 `uninstall`。
+- 停止、结束（`Stop-Process` / 结束进程）或卸载监控需要管理员权限。非管理员运行 `stop` 会自动请求 UAC。
 - `check` 不需要管理员权限。
 - 开机自启/系统级启动任务（AtStartup，SYSTEM）使用最高权限计划任务（`LineGuard-watch-<hash>`，Principal `NT AUTHORITY\SYSTEM`、LogonType ServiceAccount、RunLevel Highest，触发器 AtStartup，Action 含 `watch --hidden`），不再使用普通权限启动快捷方式。开机自启的含义是：**系统开机后即使尚未有用户登录也会启动 watch 并持续监控**。再次安装时会用 `-Force` 覆盖同名旧 AtLogOn 任务。
 - 安装路径限制：桌面目录本身（含 OneDrive 重定向桌面）、盘符根目录、UNC 共享根目录会被拒绝；桌面下/磁盘下的子文件夹允许。
@@ -227,6 +231,17 @@ LineGuard.exe uninstall
 - 保存监听运行日志：`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`。
 - 违规错误日志：仅在 watch 发现违规时，于**项目根目录**追加 `lineguard-errors-YYYY-MM-DD.log`（本地日期）。内容含时间戳、问题列表和检查文件数；无违规时不创建该文件。它与上面的用户运行日志不是同一个文件。`.log` 不在默认代码扩展名内，不参与 lint。
 
+### 停止监听
+
+以管理员身份运行：
+
+```text
+LineGuard.exe stop
+LineGuard.exe stop --root D:\work\my-project
+```
+
+非管理员运行 `stop` 时会自动请求 UAC。`stop` 只停止该目录的保存监听进程树，并结束正在运行的 SYSTEM 开机任务实例（保留任务注册），然后删除 `watch.pid`。它不会卸载 hooks、ACL、开机任务或配置。没有监听时也会提示并返回 0。停止后如需再次安装或启动监听，先 `stop` 再运行安装器或 `watch`。下次开机时，已保留的启动任务仍会拉起 watch。
+
 ### 卸载
 
 以管理员身份运行：
@@ -235,7 +250,7 @@ LineGuard.exe uninstall
 LineGuard.exe uninstall
 ```
 
-卸载需要管理员权限。卸载会恢复 ACL、先停止再删除开机自启/系统级启动任务（AtStartup，SYSTEM）、停止 watch、删除旧启动快捷方式和 `.lineguard` 状态，并恢复旧的 `pre-commit` 与 `prepare-commit-msg` hook。停止或结束监控同样需要管理员权限。若仍有残留，可按 README 中的 `icacls` 步骤重置后删除。
+卸载需要管理员权限。卸载会恢复 ACL、先停止再删除开机自启/系统级启动任务（AtStartup，SYSTEM）、停止 watch、删除旧启动快捷方式和 `.lineguard` 状态，并恢复旧的 `pre-commit` 与 `prepare-commit-msg` hook。`uninstall` 才是彻底卸载；`stop` 只停止监听。停止或结束监控同样需要管理员权限。若仍有残留，可按 README 中的 `icacls` 步骤重置后删除。
 
 ## 边界与限制
 
@@ -254,7 +269,7 @@ LineGuard.exe uninstall
 
 ```powershell
 cd lineguard
-python -m unittest tests.test_lineguard tests.test_extension_protect -v
+python -m unittest tests.test_lineguard tests.test_extension_protect tests.test_manual_stop -v
 powershell -File .\build.ps1
 ```
 
@@ -283,7 +298,9 @@ lineguard/
 ├─ lineguard_config.py           # 源码配置：打包前修改，运行时只读这份 CONFIG
 ├─ lineguard_protect.py          # watch 扩展名保护：inode 快照、改扩展名检测与恢复
 ├─ lineguard_win.py              # Windows/安装辅助：路径校验、UAC、ACL、计划任务、后台 watch
+├─ lineguard_proc.py             # 检测同目录 watch 进程，匹配带/不带引号的 --root
 ├─ tests/test_lineguard.py       # 单元测试 + 临时 git 仓库端到端测试
+├─ tests/test_manual_stop.py     # 已有监听时拒绝安装/启动，管理员 stop 后再启动
 ├─ tests/test_extension_protect.py  # 扩展名保护：inode 恢复、占用不覆盖、开关与 watch 日志
 ├─ examples/lineguard_config.example.py
 ├─ build.ps1                     # PyInstaller 构建脚本（仍发布单个 exe）
@@ -312,6 +329,7 @@ lineguard/
 - 开机自启/系统级启动任务名稳定可查，任务参数含 AtStartup、SYSTEM、Highest 与 `--hidden`
 - 会话 0 通知走活动控制台会话；无用户会话时跳过弹窗且不崩溃；会话大于 0 仍用 MessageBox
 - 扩展名保护：真实临时文件 rename 后按 inode 恢复；同扩展名重命名允许；原路径占用不覆盖；`protect_extension_rename` 关闭不恢复；watch 集成写入日期错误日志（`--no-elevate --no-notify`）
+- 已有监听时 install/`watch` 拒绝启动且旧进程仍存活；`stop --no-elevate` 后旧 watch 消失，再次 install 成功；`--once` 可与现有监听并存且不覆盖 `watch.pid`；`stop` 幂等
 
 ## Contributing
 

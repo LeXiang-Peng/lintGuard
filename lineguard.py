@@ -10,6 +10,13 @@ from lineguard_config import (
     PROTECT_EXTENSION_RENAME,
 )
 from lineguard_protect import restore_extension_renames, snapshot_meta
+from lineguard_proc import (
+    existing_watch_message,
+    find_existing_watch,
+    pid_is_alive,
+    remove_watch_pid,
+    stop_watch_task,
+)
 from lineguard_win import (
     GuardError,
     ViolationNotifier,
@@ -592,14 +599,26 @@ def _watch_after_check(root, issues, checked, notifier):
     return path
 
 
-def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False, notify=True):
+def refuse_if_watch_running(root, again="安装器"):
+    pid = find_existing_watch(root, exclude_pid=os.getpid())
+    if pid:
+        raise GuardError(existing_watch_message(root, pid, again))
+
+
+def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False, notify=True, elevated=False):
     root = os.path.abspath(root)
     if not os.path.isdir(root):
         raise GuardError("项目根目录不存在: %s" % root)
+    if (not once) and (not elevated):
+        refuse_if_watch_running(root, " watch")
     if hidden:
         hide_own_console()
     try:
-        write_watch_pid(root)
+        if once:
+            if not find_existing_watch(root, exclude_pid=os.getpid()):
+                write_watch_pid(root)
+        else:
+            write_watch_pid(root)
     except OSError:
         pass
     cfg = load_config(root)
@@ -696,21 +715,54 @@ def ensure_state_dir(root):
 
 def stop_existing_watch(root):
     pid_path = watch_pid_path(root)
+    stopped = False
     if os.path.isfile(pid_path):
         try:
             with open(pid_path, "r", encoding="utf-8") as fh:
                 pid = int(fh.read().strip())
-            if pid > 0:
+            if pid > 0 and pid_is_alive(pid):
                 kill_watch_tree(pid)
-                print("已停止旧保存监听进程 PID %s" % pid)
+                print("已停止保存监听进程 PID %s" % pid)
                 time.sleep(0.3)
+                stopped = True
         except (OSError, ValueError):
             pass
+    if find_existing_watch(root):
+        stopped = True
     kill_watch_instances(root)
+    stop_watch_task(root)
+    remove_watch_pid(root)
+    return stopped
+
+
+def cmd_stop(root, elevate=True, elevated=False):
+    root = os.path.abspath(root)
+    if not os.path.isdir(root):
+        raise GuardError("项目根目录不存在: %s" % root)
+    if elevated and is_windows() and not is_admin():
+        raise GuardError("提权后仍无管理员权限，stop 已中止")
+    if elevate and is_windows() and not is_admin():
+        print("当前不是管理员，正在请求 UAC 提权...")
+        code = elevate_and_wait(
+            ["stop", "--root", root, "--elevated"],
+            cancel_message="UAC 提权被取消或失败，停止监听已中止")
+        if code != 0:
+            raise GuardError("提权停止监听失败，退出码 %s" % code, code=code or 2)
+        print("提权停止监听已完成。")
+        return 0
+    running = find_existing_watch(root)
+    stop_existing_watch(root)
+    if not running:
+        print("当前没有保存监听在运行。")
+        return 0
+    print("已停止保存监听。hooks、ACL 与开机任务仍保留；下次开机任务仍会启动。")
+    return 0
 
 def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevated=False):
     root = validate_install_root(root)
     print("LineGuard 安装目录: %s" % root)
+    if watch:
+        refuse_if_watch_running(root, "安装器")
     if elevated and is_windows() and not is_admin():
         raise GuardError("提权后仍无管理员权限，安装已中止")
     if elevate and is_windows() and not is_admin():
@@ -729,13 +781,14 @@ def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevate
         return 0
     if acl and is_windows() and not is_admin():
         raise GuardError("设置 ACL 需要管理员权限；测试请使用 --no-elevate --no-acl")
+    if watch:
+        refuse_if_watch_running(root, "安装器")
     load_config(root)
     cleanup_legacy_config(root)
     hook_status = install_hook(root)
     ensure_state_dir(root)
     watch_status, shortcut_status = "skipped", "skipped"
     if watch:
-        stop_existing_watch(root)
         start_watch_process(root)
         watch_status = "started"
     if shortcut and watch:
@@ -820,6 +873,10 @@ def build_parser():
     p_inst.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     p_un = sub.add_parser("uninstall", help="管理员卸载")
     p_un.add_argument("--root", default=None)
+    p_stop = sub.add_parser("stop", help="管理员停止保存监听")
+    p_stop.add_argument("--root", default=None)
+    p_stop.add_argument("--no-elevate", action="store_true", help=argparse.SUPPRESS)
+    p_stop.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     for flag in ("--root",):
         parser.add_argument(flag, default=None, help=argparse.SUPPRESS)
     for flag in ("--no-elevate", "--no-acl", "--no-watch", "--no-shortcut", "--elevated", "--once"):
@@ -837,7 +894,7 @@ def looks_like_install_flags(argv):
         return True
     if argv[0] in ("-h", "--help", "--version", "-V"):
         return False
-    if argv[0] in ("check", "watch", "install", "uninstall"):
+    if argv[0] in ("check", "watch", "install", "uninstall", "stop"):
         return False
     return all(a.split("=")[0] in flags for a in argv)
 
@@ -869,6 +926,8 @@ def main(argv=None):
             return cmd_check(resolve_check_root(ns.root), staged=ns.staged, files=ns.files)
         if ns.command == "watch":
             root = resolve_check_root(ns.root)
+            if (not ns.once) and (not ns.elevated):
+                refuse_if_watch_running(root, " watch")
             if is_windows() and (not ns.no_elevate) and (not is_admin()):
                 if ns.elevated:
                     raise GuardError("提权后仍无管理员权限，watch 已中止")
@@ -891,13 +950,15 @@ def main(argv=None):
             if ns.elevated and is_windows() and not is_admin():
                 raise GuardError("提权后仍无管理员权限，watch 已中止")
             return cmd_watch(root, once=ns.once, interval=ns.interval, hidden=ns.hidden,
-                             notify=not ns.no_notify)
+                             notify=not ns.no_notify, elevated=ns.elevated)
         if ns.command == "install":
             return cmd_install(default_root(ns.root), elevate=not ns.no_elevate, acl=not ns.no_acl,
                                watch=not ns.no_watch, shortcut=not (ns.no_shortcut or ns.no_watch),
                                elevated=ns.elevated)
         if ns.command == "uninstall":
             return cmd_uninstall(default_root(ns.root))
+        if ns.command == "stop":
+            return cmd_stop(default_root(ns.root), elevate=not ns.no_elevate, elevated=ns.elevated)
         parser.print_help()
         return 2
     except GuardError as exc:
