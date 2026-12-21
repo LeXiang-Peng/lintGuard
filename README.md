@@ -1,17 +1,33 @@
 # LineGuard
 
-**A Windows-first line-limit linter with a 1000-line hard cap, save-time feedback, and a commit-time hard gate.**
+**Agent 写得越快，工程边界越要硬。**
+
+LineGuard 是为 AI Coding Agent 时代准备的 Windows 代码硬护栏：把“单文件不超过 1000 行”和基础规范变成可执行、可阻断提交的 lint 规则，防止 Agent 在高速迭代中把项目写成难以维护的泥球。
 
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D4)](#)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Version: 1.0.0](https://img.shields.io/badge/version-1.0.0-blue)](#)
 [![Single executable](https://img.shields.io/badge/single-exe-111111)](#quick-start)
 
-LineGuard 是一个给代码文件设置 **1000 行硬上限** 的 lint 工具。把单个 `LineGuard.exe` 放进项目根目录，双击即可完成安装：保存时自动检查并提示，提交前由 git hook 硬拦截；同时支持内置规则、正则规则和外部 linter 命令扩展。
+## 为什么需要 LineGuard
 
-> 适合希望用最低配置成本，把“文件不要无限膨胀”和基础规范变成团队硬约束的项目。
+AI Coding Agent 很会写代码，但也很容易制造工程问题：
 
-## 为什么是 LineGuard
+- **文件越写越长**：不断往已有文件里追加逻辑，直到变成 2000 行、3000 行的“大泥球”。
+- **局部正确、整体失控**：每次只改一点，但重复代码、TODO、冲突标记、格式噪声不断累积。
+- **只靠提示词约束不住**：要求 Agent“保持代码整洁”是软约束，下一次生成就可能忘记。
+- **问题留到 review 才暴露**：人类要花时间指出本可由工具直接拦住的问题。
+
+**LineGuard 的思路：不要把规范寄托在 Agent 的自觉上，而是把规范变成它会立刻撞上的失败条件。**
+
+- 保存时，`watch` 立即报错并写入日志，Agent 和开发者都能看到。
+- 提交时，`pre-commit` hook 检查暂存区；违规直接非零退出，提交被拦下。
+- 1000 行是**硬上限**，配置不能调高，只能调低或按需增删规则。
+- 人写代码和 Agent 写代码共用同一套规则：没有“Agent 例外”。
+
+> 它不能替代 review，但能把最容易失控的机械问题挡在 review 之前。
+
+## 核心特性
 
 - **一个文件就是安装器。** 不需要目标项目安装 Python，也不需要记命令。复制到项目根目录，双击运行即可。
 - **保存时看得见。** `watch` 会监听文件变化，在独立控制台输出问题，并写入用户日志，编辑器外也能看到结果。
@@ -52,6 +68,14 @@ $ git commit -m "add feature"
 LineGuard: 通过（检查 1 个文件）
 [main 1a2b3c4] add feature
 ```
+
+## 给 Agent 的使用方式
+
+1. 安装后，Agent 修改或保存文件时查看 watch 日志；也可以直接运行 `LineGuard.exe check` 获取即时反馈。
+2. Agent 提交前由 `pre-commit` hook 强制验证；失败输出就是下一轮修复的指令。
+3. 对 Agent 明确三条纪律：**不得绕过 hook、不得删除保护文件、不得调高 1000 行上限**。
+
+核心规则写在工具里，不写在提示词里；Agent 可以换，规则不会换。
 
 ## 功能
 
