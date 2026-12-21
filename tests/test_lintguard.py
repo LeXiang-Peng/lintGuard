@@ -135,41 +135,18 @@ class LintGuardUnitTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("conflict_markers", r.stdout)
         self.assertIn("trailing_whitespace", r.stdout)
-        self.assertIn("final_newline", r.stdout)
+        self.assertNotIn("final_newline", r.stdout)
         cfg = source_config()
         cfg["rules"]["conflict_markers"] = False
         cfg["rules"]["trailing_whitespace"] = False
-        cfg["rules"]["final_newline"] = False
         with patched_config(cfg):
             code, out, err = run_main(["check", "--root", self.proj.dir])
         self.assertEqual(code, 0, out + err)
-
-    def test_json_exempt_from_line_limit_and_final_newline(self):
-        payload = "{\n" + ",\n".join(
-            '  "item_%d": %d' % (i, i) for i in range(1, 1501)) + "\n}"
-        self.assertGreater(len(payload.splitlines()), 1000)
-        json_path = os.path.join(self.proj.dir, "qa-result.json")
-        write(json_path, payload, newline=False)
-        upper_path = os.path.join(self.proj.dir, "DATA.JSON")
-        write(upper_path, payload, newline=False)
-        r = run_lg(["check", "--root", self.proj.dir])
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("通过", r.stdout)
-
-        py_path = os.path.join(self.proj.dir, "still_checked.py")
-        write(py_path, lines_file(1001).rstrip("\n"), newline=False)
-        r2 = run_lg(["check", "--root", self.proj.dir, "--files", py_path])
-        self.assertEqual(r2.returncode, 1, r2.stdout + r2.stderr)
-        self.assertIn("max_lines", r2.stdout)
-        self.assertIn("final_newline", r2.stdout)
-
-        cfg = source_config()
-        cfg["rule_exemptions"] = {}
+        cfg["rules"]["final_newline"] = True
         with patched_config(cfg):
-            code, out, err = run_main(["check", "--root", self.proj.dir, "--files", json_path])
-        self.assertEqual(code, 1, out + err)
-        self.assertIn("max_lines", out)
-        self.assertIn("final_newline", out)
+            code2, out2, err2 = run_main(["check", "--root", self.proj.dir])
+        self.assertEqual(code2, 1, out2 + err2)
+        self.assertIn("final_newline", out2)
 
     def test_json_exemptions_keep_other_builtin_rules(self):
         payload = "<<<<<<< HEAD\n{\n" + ",\n".join(
@@ -259,7 +236,12 @@ class LintGuardUnitTests(unittest.TestCase):
         self.assertEqual(cfg["include_dirs"], [])
         self.assertIn("node_modules", cfg["exclude_dirs"])
         self.assertTrue(cfg["rules"]["max_lines"])
-        self.assertEqual(cfg["rule_exemptions"][".json"], ["max_lines", "final_newline"])
+        self.assertFalse(cfg["rules"]["final_newline"])
+        self.assertIn(".js", cfg["max_lines_extensions"])
+        self.assertIn(".java", cfg["max_lines_extensions"])
+        self.assertNotIn(".css", cfg["max_lines_extensions"])
+        self.assertNotIn(".json", cfg["max_lines_extensions"])
+        self.assertEqual(cfg["rule_exemptions"], {})
         self.assertTrue(cfg["protect_extension_rename"])
         self.assertTrue(lintguard.PROTECT_EXTENSION_RENAME)
         self.assertEqual(cfg["exclude_files"], [])
@@ -285,6 +267,7 @@ class LintGuardUnitTests(unittest.TestCase):
         self.assertNotIn("node_modules", r.stdout)
         cfg = source_config()
         cfg["include_extensions"] = [".txt"]
+        cfg["max_lines_extensions"] = [".txt"]
         cfg["exclude_dirs"] = list(cfg["exclude_dirs"]) + ["skipdir"]
         with patched_config(cfg):
             code2, out2, err2 = run_main(["check", "--root", self.proj.dir])

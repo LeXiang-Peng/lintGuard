@@ -7,7 +7,7 @@ import argparse, datetime, os, re, shlex, shutil, subprocess, sys, time
 
 from lintguard_config import (
     CONFIG, EXCLUDE_DIRS, INCLUDE_DIRS, INCLUDE_EXTENSIONS, MAX_LINES_HARD_CAP,
-    PROTECT_EXTENSION_RENAME,
+    PROTECT_EXTENSION_RENAME, PURE_CODE_EXTENSIONS,
 )
 from lintguard_protect import restore_extension_renames, snapshot_meta
 from lintguard_proc import (
@@ -81,10 +81,8 @@ def _utf8_stdio():
         except Exception:
             pass
 
-
 def eprint(*args):
     print(*args, file=sys.stderr)
-
 def default_config():
     return merge_config(CONFIG)
 
@@ -104,8 +102,9 @@ def _fallback_config():
         "exclude_dirs": list(DEFAULT_EXCLUDE_DIRS),
         "exclude_files": [],
         "protect_extension_rename": bool(PROTECT_EXTENSION_RENAME),
-        "rules": {k: True for k in BUILTIN_RULE_KEYS},
-        "rule_exemptions": {".json": ["max_lines", "final_newline"]},
+        "rules": {k: k != "final_newline" for k in BUILTIN_RULE_KEYS},
+        "max_lines_extensions": list(PURE_CODE_EXTENSIONS),
+        "rule_exemptions": {},
         "regex_rules": [],
         "external_commands": [],
     }
@@ -123,7 +122,7 @@ def merge_config(raw):
             raise GuardError("max_lines 必须 >= 1")
         if cfg["max_lines"] > DEFAULT_MAX_LINES:
             raise GuardError("max_lines 不能超过硬上限 %d" % DEFAULT_MAX_LINES)
-    for key in ("include_extensions", "exclude_files"):
+    for key in ("include_extensions", "exclude_files", "max_lines_extensions"):
         if key in raw:
             if not isinstance(raw[key], list) or not all(isinstance(x, str) for x in raw[key]):
                 raise GuardError("%s 必须是字符串数组" % key)
@@ -136,6 +135,7 @@ def merge_config(raw):
         else:
             cfg[key] = [normalize_rel_dir(x, key) for x in cfg[key]]
     cfg["include_extensions"] = [_norm_ext(e) for e in cfg["include_extensions"]]
+    cfg["max_lines_extensions"] = [_norm_ext(e) for e in cfg["max_lines_extensions"]]
     if "protect_extension_rename" in raw:
         cfg["protect_extension_rename"] = bool(raw["protect_extension_rename"])
     if "rules" in raw:
@@ -386,7 +386,8 @@ def check_text(rel, text, cfg):
     ext = os.path.splitext(rel)[1].lower()
     exempt = set((cfg.get("rule_exemptions") or {}).get(ext) or ())
     nlines, limit = count_lines(text), int(cfg["max_lines"])
-    if rules.get("max_lines", True) and "max_lines" not in exempt and nlines > limit:
+    if (rules.get("max_lines", True) and "max_lines" not in exempt and nlines > limit
+            and ext in {_norm_ext(e) for e in cfg.get("max_lines_extensions", PURE_CODE_EXTENSIONS)}):
         issues.append(Issue(rel, "max_lines", "实际 %d 行，上限 %d 行" % (nlines, limit)))
     if rules.get("conflict_markers", True):
         for i, line in enumerate(lines, 1):

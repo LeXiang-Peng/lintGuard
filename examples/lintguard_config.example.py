@@ -11,11 +11,10 @@ CONFIG_PATCH = {
         "max_lines": True,
         "conflict_markers": True,
         "trailing_whitespace": True,
-        "final_newline": True,
+        "final_newline": False,
     },
-    "rule_exemptions": {
-        ".json": ["max_lines", "final_newline"],
-    },
+    "max_lines_extensions": [".py", ".js", ".ts", ".java", ".go", ".rs", ".cs", ".cpp", ".h"],
+    "rule_exemptions": {},
     "regex_rules": [
         {
             "id": "no_todo",

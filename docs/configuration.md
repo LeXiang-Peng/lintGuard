@@ -20,11 +20,10 @@ CONFIG = {
         "max_lines": True,
         "conflict_markers": True,
         "trailing_whitespace": True,
-        "final_newline": True,
+        "final_newline": False,
     },
-    "rule_exemptions": {
-        ".json": ["max_lines", "final_newline"],
-    },
+    "max_lines_extensions": [".py", ".js", ".java"],
+    "rule_exemptions": {},
     "regex_rules": [],
     "external_commands": [],
 }
@@ -32,30 +31,33 @@ CONFIG = {
 
 | 字段 | 说明 |
 |---|---|
-| `max_lines` | 默认示例规则 1000 行，可在打包前调低，或通过 `rules.max_lines` 关闭 |
-| `include_extensions` | 参与检查的代码扩展名 |
+| `max_lines` | 默认示例规则 1000 行，只作用于 `max_lines_extensions` 中的纯代码文件；可通过 `rules.max_lines` 关闭 |
+| `include_extensions` | 参与通用检查的扩展名（含样式、模板、数据与配置格式） |
 | `include_dirs` | 为空扫描全项目；非空时只扫描这些相对项目根目录的文件夹及其子目录 |
 | `exclude_dirs` | 支持目录名（任意层级）或相对路径前缀（如 `src/generated`）；**排除优先于包含** |
 | `exclude_files` | 额外排除的文件名或通配符 |
 | `protect_extension_rename` | 扩展名保护开关，默认开启 |
-| `rules` | 内置规则开关：`max_lines`、`conflict_markers`、`trailing_whitespace`、`final_newline` |
-| `rule_exemptions` | 按扩展名豁免内置规则；默认 JSON 文件不检查 `max_lines` 与 `final_newline` |
+| `rules` | 内置规则开关：`max_lines`、`conflict_markers`、`trailing_whitespace`、`final_newline`（默认关闭） |
+| `max_lines_extensions` | 受行数上限约束的纯代码扩展名；默认不含 CSS、JSON、HTML、YAML 等 |
+| `rule_exemptions` | 按扩展名额外豁免内置规则，默认空对象 |
 | `regex_rules` | 逐行正则规则，匹配即违规；支持 `extensions` 过滤 |
 | `external_commands` | 外部 linter 命令；非零退出即拦截，命令不存在也报错 |
 
 完整示例见 [`../examples/lintguard_config.example.py`](../examples/lintguard_config.example.py)。
 
-## 按扩展名豁免内置规则
+## 行数上限与末尾换行
 
-JSON 数据文件可能天然超过 1000 行，且通常不以换行结尾，因此默认豁免 `max_lines` 与 `final_newline`。JSON 文件仍参与冲突标记、行尾空白、自定义正则与外部 linter 检查。可按需修改：
+`max_lines` 只约束纯代码文件（如 `.py`、`.js`、`.ts`、`.java`、`.go`、`.rs` 等）。CSS/SCSS、HTML/Vue/Svelte、JSON/YAML/TOML/INI 等样式、模板、数据与配置格式不受行数上限约束，但仍参与冲突标记、行尾空白、自定义正则与外部 linter 检查。可调整允许清单：
 
 ```python
-"rule_exemptions": {
-    ".json": ["max_lines", "final_newline"],
-}
+"max_lines_extensions": [".py", ".js", ".java"],
 ```
 
-值必须是对象；键为扩展名（如 `.json`），值为 `rules` 中内置规则名组成的字符串数组。
+`final_newline` 默认关闭，所有文件都不要求末尾换行；需要时可在源码配置中显式设为 `True`。如需对某个扩展名额外豁免内置规则，可使用 `rule_exemptions`（默认空）：
+
+```python
+"rule_exemptions": {".js": ["max_lines"]}
+```
 
 ## 包含与排除文件夹
 
