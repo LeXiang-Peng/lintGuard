@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from io import StringIO
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SRC = os.path.join(ROOT, "lineguard.py")
@@ -45,6 +47,36 @@ def write(path, content, newline=True):
 def lines_file(n, extra=""):
     body = "\n".join("line %d%s" % (i, extra) for i in range(1, n + 1))
     return body + "\n"
+
+
+def source_config():
+    return copy.deepcopy(lineguard.CONFIG)
+
+
+def run_main(args):
+    out, err = StringIO(), StringIO()
+    old_out, old_err = sys.stdout, sys.stderr
+    try:
+        sys.stdout, sys.stderr = out, err
+        code = lineguard.main(args)
+    finally:
+        sys.stdout, sys.stderr = old_out, old_err
+    return code, out.getvalue(), err.getvalue()
+
+
+class patched_config:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.orig = None
+
+    def __enter__(self):
+        self.orig = lineguard.CONFIG
+        lineguard.CONFIG = self.cfg
+        return self.cfg
+
+    def __exit__(self, exc_type, exc, tb):
+        lineguard.CONFIG = self.orig
+        return False
 
 
 class TempProject:
@@ -99,29 +131,28 @@ class LineGuardUnitTests(unittest.TestCase):
         self.assertIn("conflict_markers", r.stdout)
         self.assertIn("trailing_whitespace", r.stdout)
         self.assertIn("final_newline", r.stdout)
-        cfg = lineguard.default_config()
+        cfg = source_config()
         cfg["rules"]["conflict_markers"] = False
         cfg["rules"]["trailing_whitespace"] = False
         cfg["rules"]["final_newline"] = False
-        lineguard.write_config(self.proj.dir, cfg)
-        r2 = run_lg(["check", "--root", self.proj.dir])
-        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        with patched_config(cfg):
+            code, out, err = run_main(["check", "--root", self.proj.dir])
+        self.assertEqual(code, 0, out + err)
 
     def test_regex_and_external(self):
         path = os.path.join(self.proj.dir, "a.py")
         write(path, "print('TODO')\n", newline=False)
-        cfg = lineguard.default_config()
+        cfg = source_config()
         cfg["regex_rules"] = [{"id": "no_todo", "pattern": "TODO", "message": "no todo"}]
         cfg["external_commands"] = [{
             "id": "failcmd",
             "command": [sys.executable, "-c", "import sys; sys.exit(3)"],
         }]
-        with open(os.path.join(self.proj.dir, ".lineguard.json"), "w", encoding="utf-8") as fh:
-            json.dump(cfg, fh)
-        r = run_lg(["check", "--root", self.proj.dir])
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
-        self.assertIn("no_todo", r.stdout)
-        self.assertIn("failcmd", r.stdout)
+        with patched_config(cfg):
+            code, out, err = run_main(["check", "--root", self.proj.dir])
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("no_todo", out)
+        self.assertIn("failcmd", out)
 
         cfg["regex_rules"] = []
         cfg["external_commands"] = [{
@@ -129,46 +160,72 @@ class LineGuardUnitTests(unittest.TestCase):
             "command": [sys.executable, "-c", "import sys; sys.exit(0)"],
         }]
         write(path, "print('ok')\n", newline=False)
-        with open(os.path.join(self.proj.dir, ".lineguard.json"), "w", encoding="utf-8") as fh:
-            json.dump(cfg, fh)
-        r2 = run_lg(["check", "--root", self.proj.dir])
-        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        with patched_config(cfg):
+            code2, out2, err2 = run_main(["check", "--root", self.proj.dir])
+        self.assertEqual(code2, 0, out2 + err2)
 
         cfg["external_commands"] = [{"id": "missing", "command": "lineguard-no-such-cmd-xyz"}]
-        with open(os.path.join(self.proj.dir, ".lineguard.json"), "w", encoding="utf-8") as fh:
-            json.dump(cfg, fh)
-        r3 = run_lg(["check", "--root", self.proj.dir])
-        self.assertEqual(r3.returncode, 2, r3.stdout + r3.stderr)
-        self.assertIn("找不到外部命令", r3.stdout)
+        with patched_config(cfg):
+            code3, out3, err3 = run_main(["check", "--root", self.proj.dir])
+        self.assertEqual(code3, 2, out3 + err3)
+        self.assertIn("找不到外部命令", out3)
 
     def test_invalid_config(self):
+        write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
         with open(os.path.join(self.proj.dir, ".lineguard.json"), "w", encoding="utf-8") as fh:
             fh.write("{not json")
         r = run_lg(["check", "--root", self.proj.dir])
-        self.assertEqual(r.returncode, 2)
-        cfg = lineguard.default_config()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        cfg = source_config()
         cfg["regex_rules"] = [{"id": "bad", "pattern": "(", "message": "x"}]
-        with open(os.path.join(self.proj.dir, ".lineguard.json"), "w", encoding="utf-8") as fh:
-            json.dump(cfg, fh)
-        r2 = run_lg(["check", "--root", self.proj.dir])
-        self.assertEqual(r2.returncode, 2)
-        self.assertIn("非法", r2.stderr)
+        with self.assertRaises(lineguard.GuardError) as ctx:
+            lineguard.merge_config(cfg)
+        self.assertIn("非法", str(ctx.exception))
+        with patched_config(cfg):
+            code, out, err = run_main(["check", "--root", self.proj.dir])
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("非法", err)
 
     def test_max_lines_hard_cap(self):
-        cfg = lineguard.default_config()
-        cfg["max_lines"] = 1000
-        lineguard.write_config(self.proj.dir, cfg)
+        write(os.path.join(self.proj.dir, "ok.py"), lines_file(1000), newline=False)
         r_ok = run_lg(["check", "--root", self.proj.dir])
         self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+        cfg = source_config()
         cfg["max_lines"] = 1001
         with open(os.path.join(self.proj.dir, ".lineguard.json"), "w", encoding="utf-8") as fh:
             json.dump(cfg, fh)
-        r_bad = run_lg(["check", "--root", self.proj.dir])
-        self.assertEqual(r_bad.returncode, 2, r_bad.stdout + r_bad.stderr)
-        self.assertIn("1000", r_bad.stderr)
-        self.assertNotIn("Traceback", r_bad.stdout + r_bad.stderr)
+        r_ignored = run_lg(["check", "--root", self.proj.dir])
+        self.assertEqual(r_ignored.returncode, 0, r_ignored.stdout + r_ignored.stderr)
+        with patched_config(cfg):
+            code, out, err = run_main(["check", "--root", self.proj.dir])
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("1000", err)
+        self.assertNotIn("Traceback", out + err)
         with self.assertRaises(lineguard.GuardError):
             lineguard.merge_config({"max_lines": 5000})
+
+    def test_source_default_config(self):
+        cfg = lineguard.load_config(self.proj.dir)
+        self.assertEqual(cfg["max_lines"], 1000)
+        self.assertEqual(lineguard.CONFIG["max_lines"], 1000)
+        self.assertIn(".py", cfg["include_extensions"])
+        self.assertIn("node_modules", cfg["exclude_dirs"])
+        self.assertTrue(cfg["rules"]["max_lines"])
+        write(os.path.join(self.proj.dir, "ok.py"), lines_file(1000), newline=False)
+        r = run_lg(["check", "--root", self.proj.dir])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_legacy_json_ignored(self):
+        write(os.path.join(self.proj.dir, "ok.py"), lines_file(2), newline=False)
+        with open(os.path.join(self.proj.dir, ".lineguard.json"), "w", encoding="utf-8") as fh:
+            json.dump({"max_lines": 1}, fh)
+        r = run_lg(["check", "--root", self.proj.dir])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("通过", r.stdout)
+        with open(os.path.join(self.proj.dir, ".lineguard.json"), "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        r2 = run_lg(["check", "--root", self.proj.dir])
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
 
     def test_extensions_and_excludes(self):
         write(os.path.join(self.proj.dir, "keep.py"), lines_file(1001), newline=False)
@@ -182,14 +239,14 @@ class LineGuardUnitTests(unittest.TestCase):
         self.assertIn("keep.py", r.stdout)
         self.assertNotIn("skip.txt", r.stdout)
         self.assertNotIn("node_modules", r.stdout)
-        cfg = lineguard.default_config()
+        cfg = source_config()
         cfg["include_extensions"] = [".txt"]
         cfg["exclude_dirs"] = list(cfg["exclude_dirs"]) + ["skipdir"]
-        lineguard.write_config(self.proj.dir, cfg)
-        r2 = run_lg(["check", "--root", self.proj.dir])
-        self.assertEqual(r2.returncode, 1, r2.stdout)
-        self.assertIn("skip.txt", r2.stdout)
-        self.assertNotIn("keep.py", r2.stdout)
+        with patched_config(cfg):
+            code2, out2, err2 = run_main(["check", "--root", self.proj.dir])
+        self.assertEqual(code2, 1, out2 + err2)
+        self.assertIn("skip.txt", out2)
+        self.assertNotIn("keep.py", out2)
 
     def test_path_limits(self):
         desktop = os.path.abspath(os.path.join(os.environ.get("USERPROFILE", ""), "Desktop"))
@@ -263,7 +320,7 @@ class LineGuardGitE2ETests(unittest.TestCase):
             fh.write("#!/bin/sh\necho old-hook > \"%s\"\n" % marker.replace("\\", "/"))
         r = run_lg(["install", "--root", self.proj.dir, "--no-elevate", "--no-acl", "--no-watch"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertTrue(os.path.isfile(os.path.join(self.proj.dir, ".lineguard.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.proj.dir, ".lineguard.json")))
         self.assertTrue(os.path.isfile(os.path.join(hooks, "pre-commit.lineguard.bak")))
         write(os.path.join(self.proj.dir, "too_long.py"), lines_file(1001), newline=False)
         self.proj._git(["add", "too_long.py"])
@@ -287,21 +344,19 @@ class LineGuardGitE2ETests(unittest.TestCase):
         r = run_lg(["install", "--root", proj.dir, "--no-elevate", "--no-acl", "--no-watch"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("跳过", r.stdout)
-        self.assertTrue(os.path.isfile(os.path.join(proj.dir, ".lineguard.json")))
+        self.assertFalse(os.path.exists(os.path.join(proj.dir, ".lineguard.json")))
 
-    def test_existing_config_not_overwritten(self):
-        cfg = {"max_lines": 42, "include_extensions": [".py"], "exclude_dirs": [".git"],
-               "rules": {"max_lines": True, "conflict_markers": True,
-                         "trailing_whitespace": True, "final_newline": True},
-               "regex_rules": [], "external_commands": []}
+    def test_install_does_not_write_json_and_cleans_legacy(self):
         path = os.path.join(self.proj.dir, ".lineguard.json")
         with open(path, "w", encoding="utf-8") as fh:
-            json.dump(cfg, fh)
+            json.dump({"max_lines": 1}, fh)
         r = run_lg(["install", "--root", self.proj.dir, "--no-elevate", "--no-acl", "--no-watch"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        with open(path, "r", encoding="utf-8") as fh:
-            saved = json.load(fh)
-        self.assertEqual(saved["max_lines"], 42)
+        self.assertFalse(os.path.exists(path))
+        self.assertIn("已清理旧版配置", r.stdout)
+        r2 = run_lg(["install", "--root", self.proj.dir, "--no-elevate", "--no-acl", "--no-watch"])
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertFalse(os.path.exists(path))
 
 
 class LineGuardWatchTests(unittest.TestCase):

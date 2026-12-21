@@ -3,8 +3,9 @@
 """LineGuard: 代码行数与规范 lint，支持一键安装、pre-commit 拦截与保存监听。"""
 from __future__ import annotations
 
-import argparse, json, os, re, shlex, shutil, subprocess, sys, time
+import argparse, os, re, shlex, shutil, subprocess, sys, time
 
+from lineguard_config import CONFIG, EXCLUDE_DIRS, INCLUDE_EXTENSIONS, MAX_LINES_HARD_CAP
 from lineguard_win import (
     GuardError,
     _desktop_candidates,
@@ -44,19 +45,10 @@ CONFIG_NAME = ".lineguard.json"
 STATE_DIR = ".lineguard"
 HOOK_MARK = "# LineGuard pre-commit hook"
 OLD_HOOK_NAME = "pre-commit.lineguard.bak"
-DEFAULT_MAX_LINES = 1000
+DEFAULT_MAX_LINES = MAX_LINES_HARD_CAP
 WATCH_INTERVAL = 1.0
-DEFAULT_EXTENSIONS = (
-    ".py .pyw .js .jsx .ts .tsx .mjs .cjs .java .kt .kts .scala .groovy "
-    ".c .h .cc .cpp .cxx .hpp .hh .cs .go .rs .rb .php .swift .m .mm "
-    ".sh .bash .zsh .ps1 .psm1 .bat .cmd .sql .r .lua .pl .pm .vue .svelte "
-    ".css .scss .less .sass .html .htm .xml .json .yml .yaml .toml .ini .cfg "
-    ".cmake .gradle .dart .ex .exs .erl .hs .clj .fs .fsx .vb .pas"
-).split()
-DEFAULT_EXCLUDE_DIRS = (
-    ".git .lineguard node_modules vendor dist build target venv .venv env .env "
-    "__pycache__ .tox .mypy_cache .pytest_cache .idea .vs .gradle coverage .next out bin obj"
-).split()
+DEFAULT_EXTENSIONS = list(INCLUDE_EXTENSIONS)
+DEFAULT_EXCLUDE_DIRS = list(EXCLUDE_DIRS)
 CONFLICT_RE = re.compile(r"^(<{7}|={7}|>{7}|\|{7})(\s|$)")
 BUILTIN_RULE_KEYS = ("max_lines", "conflict_markers", "trailing_whitespace", "final_newline")
 
@@ -72,6 +64,34 @@ def eprint(*args):
     print(*args, file=sys.stderr)
 
 def default_config():
+    return merge_config(CONFIG)
+
+def config_path(root):
+    """Legacy .lineguard.json path. Runtime never reads or writes this file."""
+    return os.path.join(root, CONFIG_NAME)
+
+def load_config(root=None, create_if_missing=False):
+    """Load built-in source CONFIG. root / create_if_missing are ignored."""
+    return merge_config(CONFIG)
+
+def cleanup_legacy_config(root):
+    path = config_path(root)
+    if not os.path.isfile(path):
+        return False
+    if is_windows():
+        reset_acl(path, recursive=False)
+    try:
+        os.remove(path)
+    except OSError as exc:
+        raise GuardError("无法清理旧版配置 %s: %s" % (path, exc))
+    print("已清理旧版配置: %s" % path)
+    return True
+
+def _norm_ext(ext):
+    ext = ext.lower()
+    return ext if ext.startswith(".") else "." + ext
+
+def _fallback_config():
     return {
         "max_lines": DEFAULT_MAX_LINES,
         "include_extensions": list(DEFAULT_EXTENSIONS),
@@ -82,39 +102,10 @@ def default_config():
         "external_commands": [],
     }
 
-def config_path(root):
-    return os.path.join(root, CONFIG_NAME)
-
-def write_config(root, cfg):
-    with open(config_path(root), "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(cfg, fh, ensure_ascii=False, indent=2)
-        fh.write("\n")
-
-def load_config(root, create_if_missing=False):
-    path = config_path(root)
-    if not os.path.isfile(path):
-        if create_if_missing:
-            cfg = default_config()
-            write_config(root, cfg)
-            return cfg
-        return default_config()
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            raw = json.load(fh)
-    except json.JSONDecodeError as exc:
-        raise GuardError("配置文件 JSON 非法: %s (%s)" % (path, exc))
-    except OSError as exc:
-        raise GuardError("无法读取配置文件: %s (%s)" % (path, exc))
-    if not isinstance(raw, dict):
-        raise GuardError("配置文件必须是 JSON 对象: %s" % path)
-    return merge_config(raw)
-
-def _norm_ext(ext):
-    ext = ext.lower()
-    return ext if ext.startswith(".") else "." + ext
-
 def merge_config(raw):
-    cfg = default_config()
+    if not isinstance(raw, dict):
+        raise GuardError("源码配置必须是对象")
+    cfg = _fallback_config()
     if "max_lines" in raw:
         try:
             cfg["max_lines"] = int(raw["max_lines"])
@@ -380,7 +371,7 @@ def cmd_check(root, staged=False, files=None):
     root = os.path.abspath(root)
     if not os.path.isdir(root):
         raise GuardError("项目根目录不存在: %s" % root)
-    cfg = load_config(root, create_if_missing=False)
+    cfg = load_config(root)
     if staged:
         if not shutil.which("git"):
             raise GuardError("找不到 git，无法执行 --staged 检查")
@@ -430,7 +421,7 @@ def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False):
         write_watch_pid(root)
     except OSError:
         pass
-    cfg = load_config(root, create_if_missing=False)
+    cfg = load_config(root)
     log_path = watch_log_path(root)
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     logfh = open(log_path, "a", encoding="utf-8", buffering=1)
@@ -448,7 +439,7 @@ def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False):
             while True:
                 time.sleep(max(0.2, float(interval)))
                 try:
-                    cfg = load_config(root, create_if_missing=False)
+                    cfg = load_config(root)
                 except GuardError as exc:
                     eprint("配置错误: %s" % exc)
                     continue
@@ -527,6 +518,20 @@ def ensure_state_dir(root):
             fh.write("LineGuard 状态目录。请勿手动删除；卸载需要管理员权限。\n")
     return state
 
+def stop_existing_watch(root):
+    pid_path = watch_pid_path(root)
+    if not os.path.isfile(pid_path):
+        return
+    try:
+        with open(pid_path, "r", encoding="utf-8") as fh:
+            pid = int(fh.read().strip())
+        if pid > 0:
+            kill_watch_tree(pid)
+            print("已停止旧保存监听进程 PID %s" % pid)
+            time.sleep(0.3)
+    except (OSError, ValueError):
+        pass
+
 def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevated=False):
     root = validate_install_root(root)
     print("LineGuard 安装目录: %s" % root)
@@ -548,18 +553,13 @@ def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevate
         return 0
     if acl and is_windows() and not is_admin():
         raise GuardError("设置 ACL 需要管理员权限；测试请使用 --no-elevate --no-acl")
-    cfg_file = config_path(root)
-    if os.path.isfile(cfg_file):
-        print("保留已有配置: %s" % cfg_file)
-        load_config(root, create_if_missing=False)
-    else:
-        write_config(root, default_config())
-        print("已写入默认配置: %s" % cfg_file)
-        load_config(root, create_if_missing=False)
+    load_config(root)
+    cleanup_legacy_config(root)
     hook_status = install_hook(root)
     ensure_state_dir(root)
     watch_status, shortcut_status = "skipped", "skipped"
     if watch:
+        stop_existing_watch(root)
         start_watch_process(root)
         watch_status = "started"
     if shortcut and watch:
@@ -577,7 +577,7 @@ def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevate
         print("已跳过 ACL 设置（测试开关）。")
     print("----- 安装摘要 -----")
     print("路径: %s" % root)
-    print("配置: %s" % cfg_file)
+    print("配置: 源码内置（打包后不可改）")
     print("hook: %s" % hook_status)
     print("watch: %s" % watch_status)
     if watch:
@@ -599,6 +599,7 @@ def cmd_uninstall(root):
         for path in protected_paths(root):
             reset_acl(path)
         reset_acl(os.path.join(root, STATE_DIR))
+        reset_acl(config_path(root), recursive=False)
     pid_path = watch_pid_path(root)
     if os.path.isfile(pid_path):
         try:
@@ -620,9 +621,7 @@ def cmd_uninstall(root):
             os.remove(hook)
             if os.path.isfile(bak):
                 shutil.move(bak, hook)
-    cfg = config_path(root)
-    if os.path.isfile(cfg):
-        os.remove(cfg)
+    cleanup_legacy_config(root)
     state = os.path.join(root, STATE_DIR)
     if os.path.isdir(state):
         shutil.rmtree(state, ignore_errors=True)

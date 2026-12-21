@@ -6,7 +6,6 @@ from __future__ import annotations
 import ctypes, hashlib, os, subprocess, sys
 from ctypes import wintypes
 
-CONFIG_NAME = ".lineguard.json"
 STATE_DIR = ".lineguard"
 OLD_HOOK_NAME = "pre-commit.lineguard.bak"
 _BG_PROCS = []
@@ -255,8 +254,7 @@ def find_hook_path(root):
     return os.path.join(os.path.abspath(hooks), "pre-commit")
 
 def protected_paths(root):
-    paths = [os.path.join(root, CONFIG_NAME), os.path.join(root, STATE_DIR),
-             os.path.join(root, "LineGuard.exe")]
+    paths = [os.path.join(root, STATE_DIR), os.path.join(root, "LineGuard.exe")]
     if is_frozen():
         paths.append(os.path.abspath(sys.executable))
     hook = find_hook_path(root)
