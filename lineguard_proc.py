@@ -7,11 +7,15 @@ import ctypes, json, os, shutil, subprocess, sys
 from ctypes import wintypes
 
 from lineguard_win import (
-    is_windows, kill_watch_tree, norm_path, parent_pid_of,
+    GuardError, is_windows, kill_watch_tree, norm_path, parent_pid_of,
     watch_pid_path, watch_task_name, watch_tree_root_pid, _ps_quote,
 )
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+class WatchRunningError(GuardError):
+    """Raised when install/watch is refused because a listener is already running."""
 
 
 def pid_is_alive(pid):
@@ -207,9 +211,11 @@ def find_existing_watch(root, exclude_pid=None):
 
 def existing_watch_message(root, pid, again="安装器"):
     return (
-        "检测到该目录已有保存监听运行 (PID %s)。请先以管理员身份运行 "
-        "`LineGuard.exe stop --root \"%s\"` 停止旧监听，再重新运行%s。"
-        % (pid, os.path.abspath(root), again)
+        "检测到该目录已有保存监听运行 (PID %s)。"
+        "本次重复启动已被拒绝，未启动新监听。"
+        "请先以管理员身份运行 `LineGuard.exe stop --root \"%s\"` "
+        "停止旧监听，再重新运行安装器/watch。"
+        % (pid, os.path.abspath(root))
     )
 
 

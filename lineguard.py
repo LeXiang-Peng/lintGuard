@@ -11,6 +11,7 @@ from lineguard_config import (
 )
 from lineguard_protect import restore_extension_renames, snapshot_meta
 from lineguard_proc import (
+    WatchRunningError,
     existing_watch_message,
     find_existing_watch,
     pid_is_alive,
@@ -608,7 +609,7 @@ def _watch_after_check(root, issues, checked, notifier):
 def refuse_if_watch_running(root, again="安装器"):
     pid = find_existing_watch(root, exclude_pid=os.getpid())
     if pid:
-        raise GuardError(existing_watch_message(root, pid, again))
+        raise WatchRunningError(existing_watch_message(root, pid, again))
 
 
 def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False, notify=True, elevated=False):
@@ -969,6 +970,16 @@ def main(argv=None):
         return 2
     except GuardError as exc:
         eprint("错误: %s" % exc)
+        if isinstance(exc, WatchRunningError):
+            try:
+                interactive = bool(sys.stdout.isatty() or sys.stderr.isatty())
+            except Exception:
+                interactive = False
+            if interactive:
+                try:
+                    show_message_box("LineGuard 重复启动", str(exc))
+                except Exception:
+                    pass
         return exc.code if exc.code in (1, 2) else 2
     except BrokenPipeError:
         return 0

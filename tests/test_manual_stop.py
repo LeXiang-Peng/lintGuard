@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SRC = os.path.join(ROOT, "lineguard.py")
@@ -125,8 +126,10 @@ class ManualStopTests(unittest.TestCase):
         self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
         text = refused.stdout + refused.stderr
         self.assertIn("检测到该目录已有保存监听运行", text)
+        self.assertIn("本次重复启动已被拒绝，未启动新监听", text)
         self.assertIn("LineGuard.exe stop --root", text)
-        self.assertIn("再重新运行安装器", text)
+        self.assertIn("请先以管理员身份运行", text)
+        self.assertIn("停止旧监听，再重新运行安装器/watch", text)
         self.assertTrue(pid_alive(pid), "旧 watch 不应被安装器杀掉")
         self.assertIsNone(proc.poll())
         stopped = run_lg(["stop", "--root", self.dir, "--no-elevate"])
@@ -142,7 +145,10 @@ class ManualStopTests(unittest.TestCase):
         proc, pid = self._start_watch()
         conflict = run_lg(["watch", "--root", self.dir, "--no-elevate", "--no-notify"], timeout=8)
         self.assertEqual(conflict.returncode, 2, conflict.stdout + conflict.stderr)
-        self.assertIn("LineGuard.exe stop --root", conflict.stdout + conflict.stderr)
+        conflict_text = conflict.stdout + conflict.stderr
+        self.assertIn("本次重复启动已被拒绝，未启动新监听", conflict_text)
+        self.assertIn("LineGuard.exe stop --root", conflict_text)
+        self.assertIn("停止旧监听，再重新运行安装器/watch", conflict_text)
         self.assertTrue(pid_alive(pid))
         once = run_lg(["watch", "--root", self.dir, "--once", "--no-elevate", "--no-notify"])
         self.assertEqual(once.returncode, 0, once.stdout + once.stderr)
@@ -168,6 +174,31 @@ class ManualStopTests(unittest.TestCase):
         r = run_lg(["--help"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("stop", r.stdout)
+
+    def test_duplicate_start_dialog_only_when_interactive(self):
+        self._start_watch()
+        calls = []
+
+        def fake_box(title, text):
+            calls.append((title, text))
+            return 1
+
+        args = ["install", "--root", self.dir, "--no-elevate", "--no-acl", "--no-shortcut"]
+        with mock.patch.object(lineguard, "show_message_box", side_effect=fake_box):
+            with mock.patch.object(sys.stdout, "isatty", return_value=False), \
+                    mock.patch.object(sys.stderr, "isatty", return_value=False):
+                code = lineguard.main(args)
+            self.assertEqual(code, 2)
+            self.assertEqual(calls, [])
+
+            with mock.patch.object(sys.stdout, "isatty", return_value=True), \
+                    mock.patch.object(sys.stderr, "isatty", return_value=False):
+                code = lineguard.main(args)
+            self.assertEqual(code, 2)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], "LineGuard 重复启动")
+            self.assertIn("本次重复启动已被拒绝，未启动新监听", calls[0][1])
+            self.assertIn("LineGuard.exe stop --root", calls[0][1])
 
 
 if __name__ == "__main__":
