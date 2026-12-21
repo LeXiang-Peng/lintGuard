@@ -399,6 +399,21 @@ def hide_own_console():
     except Exception:
         return False
 
+def disable_console_quick_edit():
+    """Prevent a click inside the console from pausing install output."""
+    if not is_windows():
+        return False
+    try:
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-10)
+        mode = wintypes.DWORD()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        new_mode = (mode.value & ~0x0040) | 0x0080
+        return bool(kernel32.SetConsoleMode(handle, new_mode))
+    except Exception:
+        return False
+
 def write_watch_pid(root, pid=None):
     state = os.path.join(os.path.abspath(root), STATE_DIR)
     os.makedirs(state, exist_ok=True)
@@ -768,4 +783,3 @@ def start_watch_process(root, no_elevate=None):
     print("已在后台启动保存监听进程 PID %s" % pid)
     print("watch 日志: %s" % log_path)
     return pid
-

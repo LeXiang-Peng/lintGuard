@@ -14,6 +14,7 @@ from lineguard_win import (
     close_change_notification,
     console_is_independent,
     create_logon_task,
+    disable_console_quick_edit,
     drain_change_notification,
     elevate_and_wait,
     elevate_detached,
@@ -773,6 +774,7 @@ def resolve_check_root(ns_root):
 
 def main(argv=None):
     _utf8_stdio()
+    disable_console_quick_edit()
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     try:
