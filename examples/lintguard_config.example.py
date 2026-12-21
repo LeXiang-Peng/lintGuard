@@ -11,7 +11,6 @@ CONFIG_PATCH = {
         "max_lines": True,
         "conflict_markers": True,
         "trailing_whitespace": True,
-        "final_newline": False,
     },
     "max_lines_extensions": [".py", ".js", ".ts", ".java", ".go", ".rs", ".cs", ".cpp", ".h"],
     "rule_exemptions": {},

@@ -40,7 +40,7 @@ class RuleScopeTests(unittest.TestCase):
         self.dir = tempfile.mkdtemp(prefix="lintguard-scope-")
         self.addCleanup(lambda: shutil.rmtree(self.dir, ignore_errors=True))
 
-    def test_non_code_files_not_line_limited_or_newline_required(self):
+    def test_non_code_files_not_line_limited(self):
         for i, ext in enumerate(lintguard_config.NON_CODE_EXTENSIONS):
             write(os.path.join(self.dir, "data%d%s" % (i, ext)), lines_file(1001))
         write(os.path.join(self.dir, "STYLE.CSS"), lines_file(1001))
@@ -48,7 +48,7 @@ class RuleScopeTests(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn("通过", out)
 
-    def test_pure_code_files_still_line_limited_without_newline_required(self):
+    def test_pure_code_files_still_line_limited(self):
         exts = (".py", ".js", ".JAVA", ".ts", ".go", ".rs")
         for ext in exts:
             write(os.path.join(self.dir, "code%s" % ext), lines_file(1001))
@@ -57,7 +57,6 @@ class RuleScopeTests(unittest.TestCase):
         for ext in exts:
             self.assertIn("code%s" % ext, out)
         self.assertEqual(out.count("[max_lines]"), len(exts))
-        self.assertNotIn("final_newline", out)
 
     def test_config_controls_line_limit_scope(self):
         raw = copy.deepcopy(lintguard.CONFIG)

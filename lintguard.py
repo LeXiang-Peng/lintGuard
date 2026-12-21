@@ -72,7 +72,7 @@ DEFAULT_EXTENSIONS = list(INCLUDE_EXTENSIONS)
 DEFAULT_EXCLUDE_DIRS = list(EXCLUDE_DIRS)
 DEFAULT_INCLUDE_DIRS = list(INCLUDE_DIRS)
 CONFLICT_RE = re.compile(r"^(<{7}|={7}|>{7}|\|{7})(\s|$)")
-BUILTIN_RULE_KEYS = ("max_lines", "conflict_markers", "trailing_whitespace", "final_newline")
+BUILTIN_RULE_KEYS = ("max_lines", "conflict_markers", "trailing_whitespace")
 
 def _utf8_stdio():
     for stream in (sys.stdout, sys.stderr):
@@ -102,7 +102,7 @@ def _fallback_config():
         "exclude_dirs": list(DEFAULT_EXCLUDE_DIRS),
         "exclude_files": [],
         "protect_extension_rename": bool(PROTECT_EXTENSION_RENAME),
-        "rules": {k: k != "final_newline" for k in BUILTIN_RULE_KEYS},
+        "rules": {k: True for k in BUILTIN_RULE_KEYS},
         "max_lines_extensions": list(PURE_CODE_EXTENSIONS),
         "rule_exemptions": {},
         "regex_rules": [],
@@ -400,9 +400,6 @@ def check_text(rel, text, cfg):
                 body = body[:-1]
             if body.endswith(" ") or body.endswith("\t"):
                 issues.append(Issue(rel, "trailing_whitespace", "行尾存在空白", i))
-    if (rules.get("final_newline", True) and "final_newline" not in exempt
-            and text != "" and not text.endswith("\n")):
-        issues.append(Issue(rel, "final_newline", "文件末尾缺少换行"))
     for rule in cfg.get("regex_rules") or []:
         if rule.get("extensions") and ext not in rule["extensions"]:
             continue

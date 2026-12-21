@@ -19,7 +19,7 @@ lintGuard 是 Windows 上的 AI Coding Agent 硬规范工具。它把“别写�
 单个 `lintGuard.exe` 放到项目根目录即可安装，目标项目不需要 Python，也没有运行时配置文件。
 
 > [!NOTE]
-> 内置示例规则：**纯代码文件单文件 1000 行上限**（CSS、JSON、HTML 等样式/模板/数据/配置格式不受行数限制；末尾换行不做要求）。规则可在源码 [`lintguard_config.py`](lintguard_config.py) 中扩展，打包后固化在 exe 内；使用阶段没有配置文件，不能修改或删除内置规则。
+> 内置示例规则：**纯代码文件单文件 1000 行上限**（CSS、JSON、HTML 等样式/模板/数据/配置格式不受行数限制）。规则可在源码 [`lintguard_config.py`](lintguard_config.py) 中扩展，打包后固化在 exe 内；使用阶段没有配置文件，不能修改或删除内置规则。
 
 ## 核心特性
 
@@ -97,7 +97,6 @@ CONFIG = {
     "include_extensions": [".py", ".js", ".ts"],
     "include_dirs": [],
     "exclude_dirs": [".git", "node_modules", "dist", "build"],
-    "rules": {"final_newline": False},
     "regex_rules": [],
     "external_commands": [],
 }
@@ -108,7 +107,6 @@ CONFIG = {
 - `regex_rules`：逐行正则，匹配即违规。
 - `external_commands`：外部 linter，非零退出即拦截。
 - `max_lines_extensions`：受行数上限约束的纯代码扩展名；CSS/JSON/HTML/YAML 等不受行数限制。
-- `rules.final_newline` 默认关闭：所有文件都不要求末尾换行。
 - `rule_exemptions`：按扩展名额外豁免内置规则，默认空。
 
 完整字段、示例与扩展名保护说明见 [`docs/configuration.md`](docs/configuration.md) 与 [`examples/lintguard_config.example.py`](examples/lintguard_config.example.py)。

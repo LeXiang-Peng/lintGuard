@@ -20,7 +20,6 @@ CONFIG = {
         "max_lines": True,
         "conflict_markers": True,
         "trailing_whitespace": True,
-        "final_newline": False,
     },
     "max_lines_extensions": [".py", ".js", ".java"],
     "rule_exemptions": {},
@@ -37,7 +36,7 @@ CONFIG = {
 | `exclude_dirs` | 支持目录名（任意层级）或相对路径前缀（如 `src/generated`）；**排除优先于包含** |
 | `exclude_files` | 额外排除的文件名或通配符 |
 | `protect_extension_rename` | 扩展名保护开关，默认开启 |
-| `rules` | 内置规则开关：`max_lines`、`conflict_markers`、`trailing_whitespace`、`final_newline`（默认关闭） |
+| `rules` | 内置规则开关：`max_lines`、`conflict_markers`、`trailing_whitespace` |
 | `max_lines_extensions` | 受行数上限约束的纯代码扩展名；默认不含 CSS、JSON、HTML、YAML 等 |
 | `rule_exemptions` | 按扩展名额外豁免内置规则，默认空对象 |
 | `regex_rules` | 逐行正则规则，匹配即违规；支持 `extensions` 过滤 |
@@ -45,7 +44,7 @@ CONFIG = {
 
 完整示例见 [`../examples/lintguard_config.example.py`](../examples/lintguard_config.example.py)。
 
-## 行数上限与末尾换行
+## 行数上限
 
 `max_lines` 只约束纯代码文件（如 `.py`、`.js`、`.ts`、`.java`、`.go`、`.rs` 等）。CSS/SCSS、HTML/Vue/Svelte、JSON/YAML/TOML/INI 等样式、模板、数据与配置格式不受行数上限约束，但仍参与冲突标记、行尾空白、自定义正则与外部 linter 检查。可调整允许清单：
 
@@ -53,7 +52,7 @@ CONFIG = {
 "max_lines_extensions": [".py", ".js", ".java"],
 ```
 
-`final_newline` 默认关闭，所有文件都不要求末尾换行；需要时可在源码配置中显式设为 `True`。如需对某个扩展名额外豁免内置规则，可使用 `rule_exemptions`（默认空）：
+如需对某个扩展名额外豁免内置规则，可使用 `rule_exemptions`（默认空）：
 
 ```python
 "rule_exemptions": {".js": ["max_lines"]}

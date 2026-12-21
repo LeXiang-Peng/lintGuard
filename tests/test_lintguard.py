@@ -135,18 +135,12 @@ class LintGuardUnitTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("conflict_markers", r.stdout)
         self.assertIn("trailing_whitespace", r.stdout)
-        self.assertNotIn("final_newline", r.stdout)
         cfg = source_config()
         cfg["rules"]["conflict_markers"] = False
         cfg["rules"]["trailing_whitespace"] = False
         with patched_config(cfg):
             code, out, err = run_main(["check", "--root", self.proj.dir])
         self.assertEqual(code, 0, out + err)
-        cfg["rules"]["final_newline"] = True
-        with patched_config(cfg):
-            code2, out2, err2 = run_main(["check", "--root", self.proj.dir])
-        self.assertEqual(code2, 1, out2 + err2)
-        self.assertIn("final_newline", out2)
 
     def test_json_exemptions_keep_other_builtin_rules(self):
         payload = "<<<<<<< HEAD\n{\n" + ",\n".join(
@@ -158,7 +152,6 @@ class LintGuardUnitTests(unittest.TestCase):
         self.assertIn("conflict_markers", r.stdout)
         self.assertIn("trailing_whitespace", r.stdout)
         self.assertNotIn("max_lines", r.stdout)
-        self.assertNotIn("final_newline", r.stdout)
 
     def test_rule_exemptions_config_validation(self):
         cfg = source_config()
@@ -236,7 +229,7 @@ class LintGuardUnitTests(unittest.TestCase):
         self.assertEqual(cfg["include_dirs"], [])
         self.assertIn("node_modules", cfg["exclude_dirs"])
         self.assertTrue(cfg["rules"]["max_lines"])
-        self.assertFalse(cfg["rules"]["final_newline"])
+        self.assertEqual(set(cfg["rules"]), {"max_lines", "conflict_markers", "trailing_whitespace"})
         self.assertIn(".js", cfg["max_lines_extensions"])
         self.assertIn(".java", cfg["max_lines_extensions"])
         self.assertNotIn(".css", cfg["max_lines_extensions"])
