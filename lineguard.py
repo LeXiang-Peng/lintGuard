@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse, datetime, os, re, shlex, shutil, subprocess, sys, time
 
-from lineguard_config import CONFIG, EXCLUDE_DIRS, INCLUDE_EXTENSIONS, MAX_LINES_HARD_CAP
+from lineguard_config import CONFIG, EXCLUDE_DIRS, INCLUDE_DIRS, INCLUDE_EXTENSIONS, MAX_LINES_HARD_CAP
 from lineguard_win import (
     GuardError,
     ViolationNotifier,
@@ -59,6 +59,7 @@ DEFAULT_MAX_LINES = MAX_LINES_HARD_CAP
 WATCH_INTERVAL = 1.0
 DEFAULT_EXTENSIONS = list(INCLUDE_EXTENSIONS)
 DEFAULT_EXCLUDE_DIRS = list(EXCLUDE_DIRS)
+DEFAULT_INCLUDE_DIRS = list(INCLUDE_DIRS)
 CONFLICT_RE = re.compile(r"^(<{7}|={7}|>{7}|\|{7})(\s|$)")
 BUILTIN_RULE_KEYS = ("max_lines", "conflict_markers", "trailing_whitespace", "final_newline")
 
@@ -105,6 +106,7 @@ def _fallback_config():
     return {
         "max_lines": DEFAULT_MAX_LINES,
         "include_extensions": list(DEFAULT_EXTENSIONS),
+        "include_dirs": list(DEFAULT_INCLUDE_DIRS),
         "exclude_dirs": list(DEFAULT_EXCLUDE_DIRS),
         "exclude_files": [CONFIG_NAME],
         "rules": {k: True for k in BUILTIN_RULE_KEYS},
@@ -125,11 +127,18 @@ def merge_config(raw):
             raise GuardError("max_lines 必须 >= 1")
         if cfg["max_lines"] > DEFAULT_MAX_LINES:
             raise GuardError("max_lines 不能超过硬上限 %d" % DEFAULT_MAX_LINES)
-    for key in ("include_extensions", "exclude_dirs", "exclude_files"):
+    for key in ("include_extensions", "exclude_files"):
         if key in raw:
             if not isinstance(raw[key], list) or not all(isinstance(x, str) for x in raw[key]):
                 raise GuardError("%s 必须是字符串数组" % key)
             cfg[key] = list(raw[key])
+    for key in ("include_dirs", "exclude_dirs"):
+        if key in raw:
+            if not isinstance(raw[key], list) or not all(isinstance(x, str) for x in raw[key]):
+                raise GuardError("%s 必须是字符串数组" % key)
+            cfg[key] = [normalize_rel_dir(x, key) for x in raw[key]]
+        else:
+            cfg[key] = [normalize_rel_dir(x, key) for x in cfg[key]]
     cfg["include_extensions"] = [_norm_ext(e) for e in cfg["include_extensions"]]
     if "rules" in raw:
         if not isinstance(raw["rules"], dict):
@@ -213,8 +222,80 @@ def read_staged_bytes(root, relpath):
         raise GuardError("无法读取暂存文件: %s" % relpath)
     return proc.stdout
 
-def is_excluded_dir(name, cfg):
-    return name in set(cfg["exclude_dirs"]) or name.endswith(".egg-info")
+def _fwd(path):
+    return (path or "").replace("\\", "/")
+
+
+def _path_key(path):
+    p = _fwd(path).strip("/")
+    return p.lower() if os.name == "nt" else p
+
+
+def _rel_under(rel, prefix):
+    if prefix == "":
+        return True
+    rk, pk = _path_key(rel), _path_key(prefix)
+    return rk == pk or rk.startswith(pk + "/")
+
+
+def normalize_rel_dir(value, key):
+    raw = _fwd(value).strip()
+    if raw in ("", ".", "./"):
+        return ""
+    if re.match(r"^[A-Za-z]:", raw) or raw.startswith("/"):
+        raise GuardError("%s 不能使用绝对路径或盘符: %s" % (key, value))
+    parts = []
+    for part in raw.strip("/").split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise GuardError("%s 不能包含 ..: %s" % (key, value))
+        parts.append(part)
+    return "/".join(parts)
+
+
+def is_excluded_dir(rel, cfg):
+    rel_n = _fwd(rel).strip("/")
+    parts = [p for p in rel_n.split("/") if p and p != "."]
+    egg = (lambda n: n.lower().endswith(".egg-info")) if os.name == "nt" else (lambda n: n.endswith(".egg-info"))
+    if any(egg(p) for p in parts):
+        return True
+    cur = "/".join(parts)
+    for pat in cfg.get("exclude_dirs") or []:
+        if pat == "":
+            return True
+        if "/" not in pat:
+            if any(_path_key(p) == _path_key(pat) for p in parts):
+                return True
+        elif _rel_under(cur, pat):
+            return True
+    return False
+
+
+def file_in_scan_scope(rel, cfg):
+    rel_n = _fwd(rel)
+    includes = list(cfg.get("include_dirs") or [])
+    if includes and not any(_rel_under(rel_n, inc) for inc in includes):
+        return False
+    parts = [p for p in rel_n.split("/") if p]
+    acc = []
+    for part in parts[:-1]:
+        acc.append(part)
+        if is_excluded_dir("/".join(acc), cfg):
+            return False
+    return True
+
+
+def _dedupe_include_dirs(dirs):
+    if any(d == "" for d in dirs):
+        return [""]
+    ordered = sorted(dirs, key=lambda d: (_path_key(d).count("/"), _path_key(d)))
+    kept = []
+    for item in ordered:
+        if any(_rel_under(item, prev) for prev in kept):
+            continue
+        kept.append(item)
+    return kept
 
 def match_exclude_file(rel, cfg):
     rel_n, base = rel.replace("\\", "/"), os.path.basename(rel.replace("\\", "/"))
@@ -234,15 +315,43 @@ def is_code_file(path, cfg):
 
 def iter_project_files(root, cfg):
     root = os.path.abspath(root)
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if not is_excluded_dir(d, cfg)]
-        for name in filenames:
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, root)
-            if match_exclude_file(rel, cfg):
+    includes = _dedupe_include_dirs(list(cfg.get("include_dirs") or []))
+    if not includes or includes == [""]:
+        starts = [root]
+    else:
+        starts, seen_starts = [], set()
+        for inc in includes:
+            full = os.path.abspath(os.path.join(root, inc.replace("/", os.sep)))
+            if not os.path.isdir(full):
                 continue
-            if is_code_file(full, cfg):
-                yield full, rel.replace("\\", "/")
+            key = _path_key(os.path.relpath(full, root))
+            if key in seen_starts:
+                continue
+            seen_starts.add(key)
+            starts.append(full)
+    seen_files = set()
+    for start in starts:
+        start_rel = os.path.relpath(start, root).replace("\\", "/")
+        if start_rel == ".":
+            start_rel = ""
+        if start_rel and is_excluded_dir(start_rel, cfg):
+            continue
+        for dirpath, dirnames, filenames in os.walk(start):
+            rel_dir = os.path.relpath(dirpath, root).replace("\\", "/")
+            if rel_dir == ".":
+                rel_dir = ""
+            dirnames[:] = [d for d in dirnames
+                           if not is_excluded_dir((d if not rel_dir else rel_dir + "/" + d), cfg)]
+            for name in filenames:
+                full = os.path.join(dirpath, name)
+                rel = os.path.relpath(full, root).replace("\\", "/")
+                key = _path_key(rel)
+                if key in seen_files or match_exclude_file(rel, cfg) or not is_code_file(full, cfg):
+                    continue
+                if not file_in_scan_scope(rel, cfg):
+                    continue
+                seen_files.add(key)
+                yield full, rel
 
 def looks_binary(data):
     return b"\0" in data[:8192]
@@ -299,7 +408,7 @@ def check_files(root, cfg, files, staged=False):
             rel = item.replace("\\", "/")
             if (not is_code_file(rel, cfg)) or match_exclude_file(rel, cfg):
                 continue
-            if any(is_excluded_dir(p, cfg) for p in rel.split("/")[:-1]):
+            if not file_in_scan_scope(rel, cfg):
                 continue
             data, display = read_staged_bytes(root, rel), rel
         else:
@@ -308,6 +417,8 @@ def check_files(root, cfg, files, staged=False):
                 continue
             rel = os.path.relpath(full, root).replace("\\", "/")
             if (not is_code_file(full, cfg)) or match_exclude_file(rel, cfg):
+                continue
+            if not file_in_scan_scope(rel, cfg):
                 continue
             with open(full, "rb") as fh:
                 data = fh.read()

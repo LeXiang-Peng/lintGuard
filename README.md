@@ -106,6 +106,7 @@ exe 打包后不能再改内部配置或规范。项目根目录即使存在 `.l
 CONFIG = {
     "max_lines": 1000,
     "include_extensions": [".py", ".js", ".ts", ".tsx", ".java", ".go", ".rs"],
+    "include_dirs": [],
     "exclude_dirs": [".git", ".lineguard", "node_modules", "vendor", "dist", "build"],
     "exclude_files": [".lineguard.json"],
     "rules": {
@@ -117,6 +118,24 @@ CONFIG = {
     "regex_rules": [],
     "external_commands": [],
 }
+```
+
+### 包含与排除文件夹
+
+`include_dirs` 与 `exclude_dirs` 都相对**项目根目录**，路径用 `/`，不要写绝对路径、盘符或 `..`。
+
+- `include_dirs` 为空（默认 `[]`）时扫描整个项目；非空时只检查这些文件夹及其子目录。不存在的目录会跳过，嵌套路径会去重。
+- `exclude_dirs` 可写目录名（任意层级生效，如 `node_modules`）或相对路径前缀（如 `src/generated`，排除该目录及子目录）。名称以 `.egg-info` 结尾的目录仍默认排除。
+- **排除优先于包含**：即使某目录落在 `include_dirs` 内，只要命中 `exclude_dirs` 就不会检查。
+- `include_extensions` 与 `exclude_files` 仍然生效。
+
+只检查 `src` 与 `tests`，并排除生成代码：
+
+```python
+INCLUDE_DIRS = ["src", "tests"]
+EXCLUDE_DIRS = [".git", "node_modules", "src/generated"]
+CONFIG["include_dirs"] = list(INCLUDE_DIRS)
+CONFIG["exclude_dirs"] = list(EXCLUDE_DIRS)
 ```
 
 ### 自定义正则规则
@@ -264,7 +283,7 @@ lineguard/
 - 存在 `.lineguard.json`（含 `max_lines=1` 或非法 JSON）时仍使用内置 1000 行配置
 - 安装不生成 `.lineguard.json`，并清理旧版配置文件
 - 内置规则与开关、正则规则、外部命令
-- 扩展名/排除目录、非法源码配置
+- 扩展名/排除目录、包含目录、排除优先、非法包含/排除路径、非法源码配置
 - `--staged` 暂存区检查
 - 临时 git 仓库的 hook 安装、提交阻断、旧 hook 保留
 - 安装路径限制

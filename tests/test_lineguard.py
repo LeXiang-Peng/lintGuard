@@ -210,6 +210,7 @@ class LineGuardUnitTests(unittest.TestCase):
         self.assertEqual(cfg["max_lines"], 1000)
         self.assertEqual(lineguard.CONFIG["max_lines"], 1000)
         self.assertIn(".py", cfg["include_extensions"])
+        self.assertEqual(cfg["include_dirs"], [])
         self.assertIn("node_modules", cfg["exclude_dirs"])
         self.assertTrue(cfg["rules"]["max_lines"])
         write(os.path.join(self.proj.dir, "ok.py"), lines_file(1000), newline=False)
@@ -293,6 +294,82 @@ class LineGuardUnitTests(unittest.TestCase):
             self.assertTrue("git" in combined.lower() or "找不到" in combined)
         finally:
             os.environ["PATH"] = old_path
+
+    def test_include_dirs_only_specified(self):
+        write(os.path.join(self.proj.dir, "root.py"), lines_file(1001), newline=False)
+        write(os.path.join(self.proj.dir, "src", "ok.py"), lines_file(2), newline=False)
+        write(os.path.join(self.proj.dir, "lib", "bad.py"), lines_file(1001), newline=False)
+        cfg = source_config()
+        cfg["include_dirs"] = ["src"]
+        with patched_config(cfg):
+            code, out, err = run_main(["check", "--root", self.proj.dir])
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("root.py", out)
+        self.assertNotIn("bad.py", out)
+
+    def test_include_dirs_nested_dedupe(self):
+        write(os.path.join(self.proj.dir, "src", "a.py"), "print(1)\n", newline=False)
+        write(os.path.join(self.proj.dir, "src", "app", "b.py"), "print(2)\n", newline=False)
+        cfg = source_config()
+        cfg["include_dirs"] = ["src", "src/app", "src\\app"]
+        merged = lineguard.merge_config(cfg)
+        rels = [rel for _full, rel in lineguard.iter_project_files(self.proj.dir, merged)]
+        self.assertEqual(sorted(rels), ["src/a.py", "src/app/b.py"])
+        self.assertEqual(len(rels), len(set(rels)))
+
+    def test_exclude_dirs_name_and_relpath(self):
+        write(os.path.join(self.proj.dir, "keep.py"), lines_file(2), newline=False)
+        write(os.path.join(self.proj.dir, "pkg", "skipdir", "a.py"), lines_file(1001), newline=False)
+        write(os.path.join(self.proj.dir, "src", "generated", "b.py"), lines_file(1001), newline=False)
+        write(os.path.join(self.proj.dir, "src", "main.py"), lines_file(1001), newline=False)
+        cfg = source_config()
+        cfg["exclude_dirs"] = list(cfg["exclude_dirs"]) + ["skipdir", "src\\generated"]
+        with patched_config(cfg):
+            code, out, err = run_main(["check", "--root", self.proj.dir])
+        text = (out + err).replace("\\", "/")
+        self.assertEqual(code, 1, text)
+        self.assertIn("src/main.py", text)
+        self.assertNotIn("skipdir", text)
+        self.assertNotIn("generated", text)
+
+    def test_exclude_overrides_include(self):
+        write(os.path.join(self.proj.dir, "src", "keep.py"), lines_file(2), newline=False)
+        write(os.path.join(self.proj.dir, "src", "generated", "bad.py"), lines_file(1001), newline=False)
+        cfg = source_config()
+        cfg["include_dirs"] = ["src"]
+        cfg["exclude_dirs"] = list(cfg["exclude_dirs"]) + ["src/generated"]
+        with patched_config(cfg):
+            code, out, err = run_main(["check", "--root", self.proj.dir])
+        self.assertEqual(code, 0, out + err)
+
+    def test_empty_include_dirs_scans_all(self):
+        write(os.path.join(self.proj.dir, "a.py"), lines_file(2), newline=False)
+        write(os.path.join(self.proj.dir, "pkg", "b.py"), lines_file(1001), newline=False)
+        cfg = source_config()
+        cfg["include_dirs"] = []
+        with patched_config(cfg):
+            code, out, err = run_main(["check", "--root", self.proj.dir])
+        text = (out + err).replace("\\", "/")
+        self.assertEqual(code, 1, text)
+        self.assertIn("pkg/b.py", text)
+
+    def test_invalid_include_exclude_paths(self):
+        cases = (
+            ("include_dirs", ["C:\\Windows"]),
+            ("include_dirs", ["/abs"]),
+            ("include_dirs", ["../x"]),
+            ("exclude_dirs", ["src/../../etc"]),
+            ("exclude_dirs", ["D:/tmp"]),
+        )
+        for key, value in cases:
+            cfg = source_config()
+            cfg[key] = value
+            with self.assertRaises(lineguard.GuardError):
+                lineguard.merge_config(cfg)
+            with patched_config(cfg):
+                code, out, err = run_main(["check", "--root", self.proj.dir])
+            self.assertEqual(code, 2, out + err)
+            self.assertNotIn("Traceback", out + err)
 
 
 class LineGuardGitE2ETests(unittest.TestCase):

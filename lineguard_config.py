@@ -22,9 +22,13 @@ EXCLUDE_DIRS = (
     "__pycache__ .tox .mypy_cache .pytest_cache .idea .vs .gradle coverage .next out bin obj"
 ).split()
 
+# 空列表表示扫描整个项目；非空时只扫描这些相对项目根目录的文件夹及其子目录。
+INCLUDE_DIRS = []
+
 CONFIG = {
     "max_lines": 1000,
     "include_extensions": list(INCLUDE_EXTENSIONS),
+    "include_dirs": list(INCLUDE_DIRS),
     "exclude_dirs": list(EXCLUDE_DIRS),
     "exclude_files": [".lineguard.json"],
     "rules": {
