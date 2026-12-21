@@ -6,7 +6,7 @@ from __future__ import annotations
 import ctypes, json, os, shutil, subprocess, sys
 from ctypes import wintypes
 
-from lineguard_win import (
+from lintguard_win import (
     GuardError, is_windows, kill_watch_tree, norm_path, parent_pid_of,
     watch_pid_path, watch_task_name, watch_tree_root_pid, _ps_quote,
 )
@@ -87,7 +87,7 @@ def same_root(left, right):
 
 
 def _candidate_filter():
-    names = ["LineGuard.exe", "python.exe", "pythonw.exe", "python3.exe",
+    names = ["lintGuard.exe", "python.exe", "pythonw.exe", "python3.exe",
              os.path.basename(sys.executable or "")]
     uniq = []
     for name in names:
@@ -213,7 +213,7 @@ def existing_watch_message(root, pid, again="安装器"):
     return (
         "检测到该目录已有保存监听运行 (PID %s)。"
         "本次重复启动已被拒绝，未启动新监听。"
-        "请先以管理员身份运行 `LineGuard.exe stop --root \"%s\"` "
+        "请先以管理员身份运行 `lintGuard.exe stop --root \"%s\"` "
         "停止旧监听，再重新运行安装器/watch。"
         % (pid, os.path.abspath(root))
     )

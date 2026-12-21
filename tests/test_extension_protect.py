@@ -12,14 +12,14 @@ import time
 import unittest
 
 ERROR_LOG_RE = re.compile(
-    r"^lineguard-errors-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}\.log$")
+    r"^lintguard-errors-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}\.log$")
 ERROR_STAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}")
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-SRC = os.path.join(ROOT, "lineguard.py")
+SRC = os.path.join(ROOT, "lintguard.py")
 sys.path.insert(0, ROOT)
-import lineguard  # noqa: E402
-import lineguard_protect  # noqa: E402
+import lintguard  # noqa: E402
+import lintguard_protect  # noqa: E402
 
 
 def py_cmd(*args):
@@ -35,7 +35,7 @@ def write(path, content):
 
 class TempProject:
     def __init__(self):
-        self.dir = tempfile.mkdtemp(prefix="lineguard-ext-")
+        self.dir = tempfile.mkdtemp(prefix="lintguard-ext-")
 
     def cleanup(self):
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -45,17 +45,17 @@ class ExtensionProtectTests(unittest.TestCase):
     def setUp(self):
         self.proj = TempProject()
         self.addCleanup(self.proj.cleanup)
-        self.cfg = lineguard.load_config(self.proj.dir)
+        self.cfg = lintguard.load_config(self.proj.dir)
 
     def _snap(self):
-        return lineguard.snapshot_files(self.proj.dir, self.cfg)
+        return lintguard.snapshot_files(self.proj.dir, self.cfg)
 
     def test_snapshot_records_inode(self):
         path = os.path.join(self.proj.dir, "keep.py")
         write(path, "print(1)\n")
         snap = self._snap()
         self.assertIn("keep.py", snap)
-        ident = lineguard_protect.snapshot_ident(snap["keep.py"])
+        ident = lintguard_protect.snapshot_ident(snap["keep.py"])
         self.assertIsNotNone(ident)
         st = os.stat(path)
         if int(getattr(st, "st_ino", 0) or 0):
@@ -69,8 +69,8 @@ class ExtensionProtectTests(unittest.TestCase):
         write(src, "print('keep')\n")
         prev = self._snap()
         os.rename(src, dst)
-        issues = lineguard_protect.restore_extension_renames(
-            self.proj.dir, self.cfg, prev, issue_cls=lineguard.Issue)
+        issues = lintguard_protect.restore_extension_renames(
+            self.proj.dir, self.cfg, prev, issue_cls=lintguard.Issue)
         self.assertTrue(os.path.isfile(src), "扩展名变更后应恢复原路径")
         self.assertFalse(os.path.exists(dst))
         with open(src, "r", encoding="utf-8") as fh:
@@ -86,8 +86,8 @@ class ExtensionProtectTests(unittest.TestCase):
         write(src, "print(2)\n")
         prev = self._snap()
         os.rename(src, dst)
-        issues = lineguard_protect.restore_extension_renames(
-            self.proj.dir, self.cfg, prev, issue_cls=lineguard.Issue)
+        issues = lintguard_protect.restore_extension_renames(
+            self.proj.dir, self.cfg, prev, issue_cls=lintguard.Issue)
         self.assertEqual(issues, [])
         self.assertTrue(os.path.isfile(dst))
         self.assertFalse(os.path.exists(src))
@@ -99,8 +99,8 @@ class ExtensionProtectTests(unittest.TestCase):
         prev = self._snap()
         os.rename(src, dst)
         write(src, "print('new')\n")
-        issues = lineguard_protect.restore_extension_renames(
-            self.proj.dir, self.cfg, prev, issue_cls=lineguard.Issue)
+        issues = lintguard_protect.restore_extension_renames(
+            self.proj.dir, self.cfg, prev, issue_cls=lintguard.Issue)
         self.assertTrue(os.path.isfile(src))
         self.assertTrue(os.path.isfile(dst), "原路径占用时不得覆盖，改名文件应保留")
         with open(src, "r", encoding="utf-8") as fh:
@@ -116,8 +116,8 @@ class ExtensionProtectTests(unittest.TestCase):
         write(src, "print(3)\n")
         prev = self._snap()
         os.remove(src)
-        issues = lineguard_protect.restore_extension_renames(
-            self.proj.dir, self.cfg, prev, issue_cls=lineguard.Issue)
+        issues = lintguard_protect.restore_extension_renames(
+            self.proj.dir, self.cfg, prev, issue_cls=lintguard.Issue)
         self.assertEqual(issues, [])
         self.assertFalse(os.path.exists(src))
 
@@ -129,8 +129,8 @@ class ExtensionProtectTests(unittest.TestCase):
         os.rename(src, dst)
         cfg = dict(self.cfg)
         cfg["protect_extension_rename"] = False
-        issues = lineguard_protect.restore_extension_renames(
-            self.proj.dir, cfg, prev, issue_cls=lineguard.Issue)
+        issues = lintguard_protect.restore_extension_renames(
+            self.proj.dir, cfg, prev, issue_cls=lintguard.Issue)
         self.assertEqual(issues, [])
         self.assertTrue(os.path.isfile(dst))
         self.assertFalse(os.path.exists(src))
@@ -143,8 +143,8 @@ class ExtensionProtectTests(unittest.TestCase):
             st_ino = 0
             st_dev = 1
 
-        ident = lineguard_protect.file_identity(path, FakeStat())
-        real = lineguard_protect.file_identity(path)
+        ident = lintguard_protect.file_identity(path, FakeStat())
+        real = lintguard_protect.file_identity(path)
         self.assertIsNotNone(real)
         if os.name == "nt":
             self.assertIsNotNone(ident)
@@ -186,7 +186,7 @@ class ExtensionProtectTests(unittest.TestCase):
                 except Exception:
                     pass
             try:
-                os.remove(lineguard.watch_log_path(self.proj.dir))
+                os.remove(lintguard.watch_log_path(self.proj.dir))
             except OSError:
                 pass
 

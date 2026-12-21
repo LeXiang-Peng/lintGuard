@@ -1,5 +1,5 @@
-# Local LineGuard installation state
-.lineguard/
+# Local lintGuard installation state
+.lintguard/
 
 # Python
 __pycache__/

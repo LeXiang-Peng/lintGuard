@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""LineGuard 源码配置。
+"""lintGuard 源码配置。
 
 规则只来自本文件的 CONFIG。只有修改本文件并重新打包，才能改变检查规则。
-打包进 exe 后不可改；使用阶段没有配置文件，不能修改或删除内置规则。
-max_lines 不能超过 1000 硬上限。
+打包进 exe 后不可改；使用阶段没有配置文件。
+默认示例规则：单文件不超过 1000 行。可通过本文件开关内置规则、添加正则规则和外部 linter。
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ INCLUDE_EXTENSIONS = (
 ).split()
 
 EXCLUDE_DIRS = (
-    ".git .lineguard node_modules vendor dist build target venv .venv env .env "
+    ".git .lintguard node_modules vendor dist build target venv .venv env .env "
     "__pycache__ .tox .mypy_cache .pytest_cache .idea .vs .gradle coverage .next out bin obj"
 ).split()
 

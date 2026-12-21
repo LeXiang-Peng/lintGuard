@@ -15,13 +15,13 @@ import unittest
 from io import StringIO
 
 ERROR_LOG_RE = re.compile(
-    r"^lineguard-errors-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}\.log$")
+    r"^lintguard-errors-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}\.log$")
 ERROR_STAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}")
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-SRC = os.path.join(ROOT, "lineguard.py")
+SRC = os.path.join(ROOT, "lintguard.py")
 sys.path.insert(0, ROOT)
-import lineguard  # noqa: E402
+import lintguard  # noqa: E402
 
 
 def py_cmd(*args):
@@ -55,7 +55,7 @@ def lines_file(n, extra=""):
 
 
 def source_config():
-    return copy.deepcopy(lineguard.CONFIG)
+    return copy.deepcopy(lintguard.CONFIG)
 
 
 def run_main(args):
@@ -63,7 +63,7 @@ def run_main(args):
     old_out, old_err = sys.stdout, sys.stderr
     try:
         sys.stdout, sys.stderr = out, err
-        code = lineguard.main(args)
+        code = lintguard.main(args)
     finally:
         sys.stdout, sys.stderr = old_out, old_err
     return code, out.getvalue(), err.getvalue()
@@ -75,23 +75,23 @@ class patched_config:
         self.orig = None
 
     def __enter__(self):
-        self.orig = lineguard.CONFIG
-        lineguard.CONFIG = self.cfg
+        self.orig = lintguard.CONFIG
+        lintguard.CONFIG = self.cfg
         return self.cfg
 
     def __exit__(self, exc_type, exc, tb):
-        lineguard.CONFIG = self.orig
+        lintguard.CONFIG = self.orig
         return False
 
 
 class TempProject:
     def __init__(self, git=False):
-        self.dir = tempfile.mkdtemp(prefix="lineguard-")
+        self.dir = tempfile.mkdtemp(prefix="lintguard-")
         self.git = git
         if git:
             self._git(["init"])
             self._git(["config", "user.email", "lg@example.test"])
-            self._git(["config", "user.name", "LineGuard Test"])
+            self._git(["config", "user.name", "lintGuard Test"])
             self._git(["config", "commit.gpgsign", "false"])
 
     def _git(self, args):
@@ -104,7 +104,7 @@ class TempProject:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
-class LineGuardUnitTests(unittest.TestCase):
+class LintGuardUnitTests(unittest.TestCase):
     def setUp(self):
         self.proj = TempProject()
         self.addCleanup(self.proj.cleanup)
@@ -169,7 +169,7 @@ class LineGuardUnitTests(unittest.TestCase):
             code2, out2, err2 = run_main(["check", "--root", self.proj.dir])
         self.assertEqual(code2, 0, out2 + err2)
 
-        cfg["external_commands"] = [{"id": "missing", "command": "lineguard-no-such-cmd-xyz"}]
+        cfg["external_commands"] = [{"id": "missing", "command": "lintguard-no-such-cmd-xyz"}]
         with patched_config(cfg):
             code3, out3, err3 = run_main(["check", "--root", self.proj.dir])
         self.assertEqual(code3, 2, out3 + err3)
@@ -179,8 +179,8 @@ class LineGuardUnitTests(unittest.TestCase):
         write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
         cfg = source_config()
         cfg["regex_rules"] = [{"id": "bad", "pattern": "(", "message": "x"}]
-        with self.assertRaises(lineguard.GuardError) as ctx:
-            lineguard.merge_config(cfg)
+        with self.assertRaises(lintguard.GuardError) as ctx:
+            lintguard.merge_config(cfg)
         self.assertIn("非法", str(ctx.exception))
         with patched_config(cfg):
             code, out, err = run_main(["check", "--root", self.proj.dir])
@@ -198,24 +198,24 @@ class LineGuardUnitTests(unittest.TestCase):
         self.assertEqual(code, 2, out + err)
         self.assertIn("1000", err)
         self.assertNotIn("Traceback", out + err)
-        with self.assertRaises(lineguard.GuardError):
-            lineguard.merge_config({"max_lines": 5000})
+        with self.assertRaises(lintguard.GuardError):
+            lintguard.merge_config({"max_lines": 5000})
 
     def test_source_default_config(self):
-        cfg = lineguard.load_config(self.proj.dir)
+        cfg = lintguard.load_config(self.proj.dir)
         self.assertEqual(cfg["max_lines"], 1000)
-        self.assertEqual(lineguard.CONFIG["max_lines"], 1000)
+        self.assertEqual(lintguard.CONFIG["max_lines"], 1000)
         self.assertIn(".py", cfg["include_extensions"])
         self.assertEqual(cfg["include_dirs"], [])
         self.assertIn("node_modules", cfg["exclude_dirs"])
         self.assertTrue(cfg["rules"]["max_lines"])
         self.assertTrue(cfg["protect_extension_rename"])
-        self.assertTrue(lineguard.PROTECT_EXTENSION_RENAME)
+        self.assertTrue(lintguard.PROTECT_EXTENSION_RENAME)
         self.assertEqual(cfg["exclude_files"], [])
-        self.assertEqual(lineguard.CONFIG["exclude_files"], [])
-        self.assertFalse(hasattr(lineguard, "config_path"))
-        self.assertFalse(hasattr(lineguard, "cleanup_legacy_config"))
-        self.assertFalse(hasattr(lineguard, "CONFIG_NAME"))
+        self.assertEqual(lintguard.CONFIG["exclude_files"], [])
+        self.assertFalse(hasattr(lintguard, "config_path"))
+        self.assertFalse(hasattr(lintguard, "cleanup_legacy_config"))
+        self.assertFalse(hasattr(lintguard, "CONFIG_NAME"))
         write(os.path.join(self.proj.dir, "ok.py"), lines_file(1000), newline=False)
         r = run_lg(["check", "--root", self.proj.dir])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -243,36 +243,36 @@ class LineGuardUnitTests(unittest.TestCase):
 
     def test_path_limits(self):
         desktop = os.path.abspath(os.path.join(os.environ.get("USERPROFILE", ""), "Desktop"))
-        self.assertTrue(lineguard.is_desktop_itself(desktop) or lineguard.is_desktop_itself(
-            lineguard._desktop_candidates()[0]))
-        self.assertTrue(lineguard.is_drive_root("C:\\"))
-        self.assertTrue(lineguard.is_unc_root("\\\\server\\share"))
-        self.assertFalse(lineguard.is_unc_root("\\\\server\\share\\folder"))
-        sub = os.path.join(desktop, "lineguard-allow-subdir-not-exist-check")
+        self.assertTrue(lintguard.is_desktop_itself(desktop) or lintguard.is_desktop_itself(
+            lintguard._desktop_candidates()[0]))
+        self.assertTrue(lintguard.is_drive_root("C:\\"))
+        self.assertTrue(lintguard.is_unc_root("\\\\server\\share"))
+        self.assertFalse(lintguard.is_unc_root("\\\\server\\share\\folder"))
+        sub = os.path.join(desktop, "lintguard-allow-subdir-not-exist-check")
         # subdirectory of desktop is allowed even if we only validate logic via helpers
-        self.assertFalse(lineguard.is_desktop_itself(os.path.join(desktop, "test")))
-        self.assertFalse(lineguard.is_drive_root(self.proj.dir))
-        with self.assertRaises(lineguard.GuardError):
-            lineguard.validate_install_root("C:\\")
-        desk = lineguard._desktop_candidates()[0]
+        self.assertFalse(lintguard.is_desktop_itself(os.path.join(desktop, "test")))
+        self.assertFalse(lintguard.is_drive_root(self.proj.dir))
+        with self.assertRaises(lintguard.GuardError):
+            lintguard.validate_install_root("C:\\")
+        desk = lintguard._desktop_candidates()[0]
         if os.path.isdir(desk):
-            with self.assertRaises(lineguard.GuardError):
-                lineguard.validate_install_root(desk)
+            with self.assertRaises(lintguard.GuardError):
+                lintguard.validate_install_root(desk)
             r = run_lg(["install", "--root", desk, "--no-elevate", "--no-acl", "--no-watch"])
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         r2 = run_lg(["install", "--root", "C:\\", "--no-elevate", "--no-acl", "--no-watch"])
         self.assertEqual(r2.returncode, 2)
-        allowed = lineguard.validate_install_root(self.proj.dir)
+        allowed = lintguard.validate_install_root(self.proj.dir)
         self.assertTrue(os.path.isdir(allowed))
         desk_sub = os.path.join(desk, "test") if os.path.isdir(desk) else self.proj.dir
         if os.path.isdir(desk_sub):
-            self.assertEqual(os.path.abspath(lineguard.validate_install_root(desk_sub)), os.path.abspath(desk_sub))
+            self.assertEqual(os.path.abspath(lintguard.validate_install_root(desk_sub)), os.path.abspath(desk_sub))
 
     def test_missing_git_is_graceful(self):
         old_path = os.environ.get("PATH", "")
         try:
             os.environ["PATH"] = r"C:\Windows\System32;C:\Windows"
-            self.assertFalse(lineguard.is_git_repo(self.proj.dir))
+            self.assertFalse(lintguard.is_git_repo(self.proj.dir))
             r_inst = run_lg(["install", "--root", self.proj.dir, "--no-elevate", "--no-acl", "--no-watch"])
             self.assertEqual(r_inst.returncode, 0, r_inst.stdout + r_inst.stderr)
             self.assertIn("跳过", r_inst.stdout)
@@ -302,8 +302,8 @@ class LineGuardUnitTests(unittest.TestCase):
         write(os.path.join(self.proj.dir, "src", "app", "b.py"), "print(2)\n", newline=False)
         cfg = source_config()
         cfg["include_dirs"] = ["src", "src/app", "src\\app"]
-        merged = lineguard.merge_config(cfg)
-        rels = [rel for _full, rel in lineguard.iter_project_files(self.proj.dir, merged)]
+        merged = lintguard.merge_config(cfg)
+        rels = [rel for _full, rel in lintguard.iter_project_files(self.proj.dir, merged)]
         self.assertEqual(sorted(rels), ["src/a.py", "src/app/b.py"])
         self.assertEqual(len(rels), len(set(rels)))
 
@@ -345,11 +345,11 @@ class LineGuardUnitTests(unittest.TestCase):
 
     def test_error_log_name_and_body_use_milliseconds(self):
         now = datetime.datetime(2026, 12, 21, 8, 9, 10, 123456)
-        name = lineguard.error_log_name(now)
-        self.assertEqual(name, "lineguard-errors-2026-12-21_08-09-10-123.log")
-        self.assertEqual(os.path.basename(lineguard.error_log_path(self.proj.dir, now)), name)
-        issue = lineguard.Issue("bad.py", "max_lines", "实际 1001 行，上限 1000 行")
-        path = lineguard.append_error_log(self.proj.dir, [issue], ["bad.py"], now=now)
+        name = lintguard.error_log_name(now)
+        self.assertEqual(name, "lintguard-errors-2026-12-21_08-09-10-123.log")
+        self.assertEqual(os.path.basename(lintguard.error_log_path(self.proj.dir, now)), name)
+        issue = lintguard.Issue("bad.py", "max_lines", "实际 1001 行，上限 1000 行")
+        path = lintguard.append_error_log(self.proj.dir, [issue], ["bad.py"], now=now)
         self.assertEqual(os.path.basename(path), name)
         with open(path, "r", encoding="utf-8") as fh:
             content = fh.read()
@@ -368,15 +368,15 @@ class LineGuardUnitTests(unittest.TestCase):
         for key, value in cases:
             cfg = source_config()
             cfg[key] = value
-            with self.assertRaises(lineguard.GuardError):
-                lineguard.merge_config(cfg)
+            with self.assertRaises(lintguard.GuardError):
+                lintguard.merge_config(cfg)
             with patched_config(cfg):
                 code, out, err = run_main(["check", "--root", self.proj.dir])
             self.assertEqual(code, 2, out + err)
             self.assertNotIn("Traceback", out + err)
 
 
-class LineGuardGitE2ETests(unittest.TestCase):
+class LintGuardGitE2ETests(unittest.TestCase):
     def setUp(self):
         self.proj = TempProject(git=True)
         self.addCleanup(self.proj.cleanup)
@@ -402,7 +402,7 @@ class LineGuardGitE2ETests(unittest.TestCase):
             fh.write("#!/bin/sh\necho old-hook > \"%s\"\n" % marker.replace("\\", "/"))
         r = run_lg(["install", "--root", self.proj.dir, "--no-elevate", "--no-acl", "--no-watch"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertTrue(os.path.isfile(os.path.join(hooks, "pre-commit.lineguard.bak")))
+        self.assertTrue(os.path.isfile(os.path.join(hooks, "pre-commit.lintguard.bak")))
         write(os.path.join(self.proj.dir, "too_long.py"), lines_file(1001), newline=False)
         self.proj._git(["add", "too_long.py"])
         commit = subprocess.run(
@@ -469,21 +469,21 @@ class LineGuardGitE2ETests(unittest.TestCase):
             fh.write("#!/bin/sh\necho old-prepare > \"%s\"\n" % prep_marker.replace("\\", "/"))
         r = run_lg(["install", "--root", self.proj.dir, "--no-elevate", "--no-acl", "--no-watch"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertTrue(os.path.isfile(os.path.join(hooks, "pre-commit.lineguard.bak")))
-        self.assertTrue(os.path.isfile(os.path.join(hooks, "prepare-commit-msg.lineguard.bak")))
+        self.assertTrue(os.path.isfile(os.path.join(hooks, "pre-commit.lintguard.bak")))
+        self.assertTrue(os.path.isfile(os.path.join(hooks, "prepare-commit-msg.lintguard.bak")))
         write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
         self.proj._git(["add", "ok.py"])
         commit = self._commit("keep old prepare")
         self.assertEqual(commit.returncode, 0, commit.stdout + commit.stderr)
         self.assertTrue(os.path.isfile(pre_marker), "旧 pre-commit hook 应继续被调用")
         self.assertTrue(os.path.isfile(prep_marker), "旧 prepare-commit-msg hook 应继续被调用")
-        lineguard.uninstall_hooks(self.proj.dir)
+        lintguard.uninstall_hooks(self.proj.dir)
         with open(old_pre, "r", encoding="utf-8") as fh:
             self.assertIn("old-pre", fh.read())
         with open(old_prep, "r", encoding="utf-8") as fh:
             self.assertIn("old-prepare", fh.read())
-        self.assertFalse(os.path.exists(os.path.join(hooks, "pre-commit.lineguard.bak")))
-        self.assertFalse(os.path.exists(os.path.join(hooks, "prepare-commit-msg.lineguard.bak")))
+        self.assertFalse(os.path.exists(os.path.join(hooks, "pre-commit.lintguard.bak")))
+        self.assertFalse(os.path.exists(os.path.join(hooks, "prepare-commit-msg.lintguard.bak")))
 
     def test_nongit_install_skips_hook(self):
         proj = TempProject(git=False)
@@ -493,7 +493,7 @@ class LineGuardGitE2ETests(unittest.TestCase):
         self.assertIn("跳过", r.stdout)
 
 
-class LineGuardWatchTests(unittest.TestCase):
+class LintGuardWatchTests(unittest.TestCase):
     def setUp(self):
         self.proj = TempProject()
         self.addCleanup(self.proj.cleanup)
@@ -542,12 +542,12 @@ class LineGuardWatchTests(unittest.TestCase):
             time.sleep(0.2)
         _stop()
         self.assertTrue(hit, "watch 未报告超限文件:\n" + "".join(buf))
-        pid_path = lineguard.watch_pid_path(self.proj.dir)
+        pid_path = lintguard.watch_pid_path(self.proj.dir)
         self.assertTrue(os.path.isfile(pid_path), pid_path)
         with open(pid_path, "r", encoding="utf-8") as fh:
             self.assertEqual(int(fh.read().strip()), proc.pid)
         try:
-            os.remove(lineguard.watch_log_path(self.proj.dir))
+            os.remove(lintguard.watch_log_path(self.proj.dir))
         except OSError:
             pass
 
@@ -555,12 +555,12 @@ class LineGuardWatchTests(unittest.TestCase):
         write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
         r = run_lg(["watch", "--root", self.proj.dir, "--once", "--no-elevate"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        log_path = lineguard.watch_log_path(self.proj.dir)
+        log_path = lintguard.watch_log_path(self.proj.dir)
         self.assertTrue(os.path.isfile(log_path), log_path)
         with open(log_path, "r", encoding="utf-8") as fh:
             logged = fh.read()
-        self.assertIn("LineGuard watch", logged)
-        pid_path = lineguard.watch_pid_path(self.proj.dir)
+        self.assertIn("lintGuard watch", logged)
+        pid_path = lintguard.watch_pid_path(self.proj.dir)
         self.assertTrue(os.path.isfile(pid_path), pid_path)
         try:
             os.remove(log_path)
@@ -571,12 +571,12 @@ class LineGuardWatchTests(unittest.TestCase):
         write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
         r = run_lg(["watch", "--root", self.proj.dir, "--once", "--hidden", "--no-elevate", "--no-notify"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        log_path = lineguard.watch_log_path(self.proj.dir)
+        log_path = lintguard.watch_log_path(self.proj.dir)
         self.assertTrue(os.path.isfile(log_path), log_path)
         with open(log_path, "r", encoding="utf-8") as fh:
             logged = fh.read()
-        self.assertIn("LineGuard watch", logged)
-        pid_path = lineguard.watch_pid_path(self.proj.dir)
+        self.assertIn("lintGuard watch", logged)
+        pid_path = lintguard.watch_pid_path(self.proj.dir)
         self.assertTrue(os.path.isfile(pid_path), pid_path)
         try:
             os.remove(log_path)
@@ -585,11 +585,11 @@ class LineGuardWatchTests(unittest.TestCase):
 
     def test_start_watch_writes_user_log(self):
         write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
-        log_path = lineguard.watch_log_path(self.proj.dir)
-        pid = lineguard.start_watch_process(self.proj.dir)
+        log_path = lintguard.watch_log_path(self.proj.dir)
+        pid = lintguard.start_watch_process(self.proj.dir)
 
         def _cleanup():
-            lineguard.kill_watch_tree(pid)
+            lintguard.kill_watch_tree(pid)
             deadline_kill = time.time() + 5
             while time.time() < deadline_kill:
                 probe = subprocess.run(["tasklist", "/FI", "PID eq %s" % pid], capture_output=True, text=True)
@@ -621,14 +621,14 @@ class LineGuardWatchTests(unittest.TestCase):
             if os.path.isfile(log_path):
                 with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
                     logged = fh.read()
-                if "LineGuard watch" in logged:
+                if "lintGuard watch" in logged:
                     break
             time.sleep(0.2)
-        self.assertIn("LineGuard watch", logged, "自动启动的 watch 未写入用户日志: %s" % log_path)
+        self.assertIn("lintGuard watch", logged, "自动启动的 watch 未写入用户日志: %s" % log_path)
 
     def test_install_watch_pipe_returns(self):
         write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
-        log_path = lineguard.watch_log_path(self.proj.dir)
+        log_path = lintguard.watch_log_path(self.proj.dir)
         started = time.time()
         r = run_lg(
             ["install", "--root", self.proj.dir, "--no-elevate", "--no-acl", "--no-shortcut"],
@@ -637,13 +637,13 @@ class LineGuardWatchTests(unittest.TestCase):
         elapsed = time.time() - started
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertLess(elapsed, 5, "捕获输出的 install 未在 5 秒内返回")
-        pid_path = os.path.join(self.proj.dir, ".lineguard", "watch.pid")
+        pid_path = os.path.join(self.proj.dir, ".lintguard", "watch.pid")
         self.assertTrue(os.path.isfile(pid_path), pid_path)
         with open(pid_path, "r", encoding="utf-8") as fh:
             pid = int(fh.read().strip())
 
         def _cleanup():
-            lineguard.kill_watch_tree(pid)
+            lintguard.kill_watch_tree(pid)
             try:
                 os.remove(log_path)
             except OSError:
@@ -658,17 +658,17 @@ class LineGuardWatchTests(unittest.TestCase):
             if os.path.isfile(log_path):
                 with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
                     logged = fh.read()
-                if "LineGuard watch" in logged:
+                if "lintGuard watch" in logged:
                     break
             time.sleep(0.2)
-        self.assertIn("LineGuard watch", logged, "watch 日志无输出: %s" % log_path)
+        self.assertIn("lintGuard watch", logged, "watch 日志无输出: %s" % log_path)
 
     def test_watch_task_name_stable(self):
-        name = lineguard.watch_task_name(self.proj.dir)
-        self.assertTrue(name.startswith("LineGuard-watch-"))
-        self.assertEqual(name, lineguard.watch_task_name(self.proj.dir))
-        self.assertEqual(lineguard.shortcut_name(self.proj.dir), name + ".lnk")
-        parser = lineguard.build_parser()
+        name = lintguard.watch_task_name(self.proj.dir)
+        self.assertTrue(name.startswith("lintGuard-watch-"))
+        self.assertEqual(name, lintguard.watch_task_name(self.proj.dir))
+        self.assertEqual(lintguard.shortcut_name(self.proj.dir), name + ".lnk")
+        parser = lintguard.build_parser()
         ns = parser.parse_args(["watch", "--root", self.proj.dir, "--no-elevate", "--once"])
         self.assertTrue(ns.no_elevate)
         self.assertTrue(ns.once)
@@ -678,10 +678,10 @@ class LineGuardWatchTests(unittest.TestCase):
         ns_notify = parser.parse_args(
             ["watch", "--root", self.proj.dir, "--no-elevate", "--once", "--hidden", "--no-notify"])
         self.assertTrue(ns_notify.no_notify)
-        argument = lineguard.watch_task_argument(self.proj.dir)
+        argument = lintguard.watch_task_argument(self.proj.dir)
         self.assertIn("--hidden", argument)
         self.assertIn("watch --root", argument)
-        self.assertIsInstance(lineguard.console_is_independent(), bool)
+        self.assertIsInstance(lintguard.console_is_independent(), bool)
 
     def _error_logs(self):
         return [name for name in os.listdir(self.proj.dir) if ERROR_LOG_RE.match(name)]
@@ -703,7 +703,7 @@ class LineGuardWatchTests(unittest.TestCase):
         self.assertIn("bad.py", content)
         self.assertIn("max_lines", content)
         self.assertIn("1001", content)
-        user_log = lineguard.watch_log_path(self.proj.dir)
+        user_log = lintguard.watch_log_path(self.proj.dir)
         self.assertNotEqual(os.path.abspath(log_path), os.path.abspath(user_log))
         try:
             os.remove(user_log)
@@ -716,7 +716,7 @@ class LineGuardWatchTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(self._error_logs(), [])
         try:
-            os.remove(lineguard.watch_log_path(self.proj.dir))
+            os.remove(lintguard.watch_log_path(self.proj.dir))
         except OSError:
             pass
 
@@ -752,7 +752,7 @@ class LineGuardWatchTests(unittest.TestCase):
                 except Exception:
                     pass
             try:
-                os.remove(lineguard.watch_log_path(self.proj.dir))
+                os.remove(lintguard.watch_log_path(self.proj.dir))
             except OSError:
                 pass
 
@@ -787,7 +787,7 @@ class LineGuardWatchTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertNotIn("Traceback", r.stdout + r.stderr)
         try:
-            os.remove(lineguard.watch_log_path(self.proj.dir))
+            os.remove(lintguard.watch_log_path(self.proj.dir))
         except OSError:
             pass
 
@@ -802,7 +802,7 @@ class LineGuardWatchTests(unittest.TestCase):
             release.wait(5)
             return 1
 
-        notifier = lineguard.ViolationNotifier(enabled=True, shower=fake_box)
+        notifier = lintguard.ViolationNotifier(enabled=True, shower=fake_box)
         started = time.time()
         first = notifier.notify("sig-a", "error A")
         elapsed = time.time() - started
@@ -810,7 +810,7 @@ class LineGuardWatchTests(unittest.TestCase):
         self.assertLess(elapsed, 0.5, "通知阻塞了调用方")
         self.assertTrue(entered.wait(2), "通知线程未调用 MessageBox mock")
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][0], "LineGuard")
+        self.assertEqual(calls[0][0], "lintGuard")
         self.assertFalse(notifier.notify("sig-a", "error A again"))
         self.assertFalse(notifier.notify("sig-b", "error B"))
         self.assertEqual(len(calls), 1, "通知线程发生堆积")
@@ -829,14 +829,14 @@ class LineGuardWatchTests(unittest.TestCase):
         notifier.wait_idle(timeout=3)
         self.assertGreaterEqual(len(calls), 3)
 
-        disabled = lineguard.ViolationNotifier(enabled=False, shower=fake_box)
+        disabled = lintguard.ViolationNotifier(enabled=False, shower=fake_box)
         before = len(calls)
         self.assertFalse(disabled.notify("sig-c", "should not show"))
         time.sleep(0.1)
         self.assertEqual(len(calls), before)
 
     def test_startup_task_atstartup_system_highest_hidden(self):
-        import lineguard_win as win
+        import lintguard_win as win
         ps = win.startup_task_register_ps(self.proj.dir)
         self.assertIn("New-ScheduledTaskTrigger -AtStartup", ps)
         self.assertNotIn("AtLogOn", ps)
@@ -845,7 +845,7 @@ class LineGuardWatchTests(unittest.TestCase):
         self.assertIn("Highest", ps)
         self.assertIn("--hidden", ps)
         self.assertIn("-Force", ps)
-        self.assertIn(lineguard.watch_task_name(self.proj.dir), ps)
+        self.assertIn(lintguard.watch_task_name(self.proj.dir), ps)
         self.assertIn("watch --root", ps)
         remove_ps = win.startup_task_remove_ps(self.proj.dir)
         self.assertIn("Stop-ScheduledTask", remove_ps)
@@ -853,7 +853,7 @@ class LineGuardWatchTests(unittest.TestCase):
                         remove_ps.find("Unregister-ScheduledTask"))
 
     def test_session0_notify_wts_and_skip_without_session(self):
-        import lineguard_win as win
+        import lintguard_win as win
         calls = {"box": 0, "wts": []}
 
         class Kernel(object):
@@ -891,31 +891,31 @@ class LineGuardWatchTests(unittest.TestCase):
         old = win.ctypes.windll
         try:
             win.ctypes.windll = Windll(0, 0xFFFFFFFF)
-            self.assertEqual(win.show_message_box("LineGuard", "no session"), 0)
+            self.assertEqual(win.show_message_box("lintGuard", "no session"), 0)
             self.assertEqual(calls["box"], 0)
             self.assertEqual(calls["wts"], [])
             win.ctypes.windll = Windll(0, 0)
-            self.assertEqual(win.show_message_box("LineGuard", "console 0"), 0)
+            self.assertEqual(win.show_message_box("lintGuard", "console 0"), 0)
             win.ctypes.windll = Windll(0, 1)
-            self.assertEqual(win.show_message_box("LineGuard", "session0"), 1)
+            self.assertEqual(win.show_message_box("lintGuard", "session0"), 1)
             self.assertEqual(calls["wts"], [1])
             self.assertEqual(calls["box"], 0)
             win.ctypes.windll = Windll(1, 1)
-            self.assertEqual(win.show_message_box("LineGuard", "user session"), 1)
+            self.assertEqual(win.show_message_box("lintGuard", "user session"), 1)
             self.assertEqual(calls["box"], 1)
             self.assertEqual(calls["wts"], [1])
         finally:
             win.ctypes.windll = old
 
 
-class LineGuardCliTests(unittest.TestCase):
+class LintGuardCliTests(unittest.TestCase):
     def test_help_and_version(self):
         r = run_lg(["--help"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("check", r.stdout)
         r2 = run_lg(["--version"])
         self.assertEqual(r2.returncode, 0)
-        self.assertIn("LineGuard", r2.stdout)
+        self.assertIn("lintGuard", r2.stdout)
 
 
 if __name__ == "__main__":

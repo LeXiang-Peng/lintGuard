@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""LineGuard Windows/安装辅助：路径校验、UAC、ACL、计划任务与后台 watch。"""
+"""lintGuard Windows/安装辅助：路径校验、UAC、ACL、计划任务与后台 watch。"""
 from __future__ import annotations
 
 import ctypes, hashlib, os, shutil, subprocess, sys, threading
 from ctypes import wintypes
 
-STATE_DIR = ".lineguard"
-OLD_HOOK_NAME = "pre-commit.lineguard.bak"
+STATE_DIR = ".lintguard"
+OLD_HOOK_NAME = "pre-commit.lintguard.bak"
 HOOK_NAMES = ("pre-commit", "prepare-commit-msg")
-HOOK_MARK_PREFIX = "# LineGuard"
+HOOK_MARK_PREFIX = "# lintGuard"
 _BG_PROCS = []
 
 def is_windows():
@@ -19,7 +19,7 @@ def is_frozen():
     return bool(getattr(sys, "frozen", False))
 
 def _entry_script():
-    return os.path.abspath(os.path.join(os.path.dirname(__file__), "lineguard.py"))
+    return os.path.abspath(os.path.join(os.path.dirname(__file__), "lintguard.py"))
 
 def self_argv():
     if is_frozen():
@@ -136,7 +136,7 @@ def is_admin():
 
 UAC_PROMPT_SUPPRESSED_MSG = (
     "Windows UAC 提示当前被关闭（ConsentPromptBehaviorAdmin=0），"
-    "LineGuard 不会静默自动提权。请到 Windows‘更改用户账户控制设置’启用提示后重试。"
+    "lintGuard 不会静默自动提权。请到 Windows‘更改用户账户控制设置’启用提示后重试。"
 )
 
 def uac_prompt_suppressed():
@@ -290,9 +290,9 @@ def find_hook_path(root, name="pre-commit"):
     return os.path.join(hooks, name) if hooks else None
 
 def hook_backup_name(hook_name):
-    return "%s.lineguard.bak" % hook_name
+    return "%s.lintguard.bak" % hook_name
 
-def is_lineguard_hook(content):
+def is_lintguard_hook(content):
     return HOOK_MARK_PREFIX in (content or "")
 
 def _read_hook_text(path):
@@ -322,14 +322,14 @@ def install_one_hook(root, hooks_dir, hook_name):
     bak = os.path.join(hooks_dir, bak_name)
     if os.path.isfile(hook):
         existing = _read_hook_text(hook)
-        if not is_lineguard_hook(existing):
+        if not is_lintguard_hook(existing):
             if not os.path.exists(bak):
                 shutil.copy2(hook, bak)
                 print("已备份旧 hook -> %s" % bak)
             else:
                 print("检测到已有旧 hook 备份，保持不变: %s" % bak)
         else:
-            print("检测到已安装的 LineGuard hook，将更新。")
+            print("检测到已安装的 lintGuard hook，将更新。")
     with open(hook, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(hook_script(root, hook_name, bak_name))
     try:
@@ -360,7 +360,7 @@ def uninstall_hooks(root):
         return
     for name in HOOK_NAMES:
         hook = os.path.join(hooks_dir, name)
-        if not os.path.isfile(hook) or not is_lineguard_hook(_read_hook_text(hook)):
+        if not os.path.isfile(hook) or not is_lintguard_hook(_read_hook_text(hook)):
             continue
         bak = os.path.join(hooks_dir, hook_backup_name(name))
         os.remove(hook)
@@ -368,7 +368,7 @@ def uninstall_hooks(root):
             shutil.move(bak, hook)
 
 def protected_paths(root):
-    paths = [os.path.join(root, STATE_DIR), os.path.join(root, "LineGuard.exe")]
+    paths = [os.path.join(root, STATE_DIR), os.path.join(root, "lintGuard.exe")]
     if is_frozen():
         paths.append(os.path.abspath(sys.executable))
     hooks_dir = find_hooks_dir(root)
@@ -394,7 +394,7 @@ def protected_paths(root):
 def watch_log_path(root):
     base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
     digest = hashlib.sha1(norm_path(root).encode("utf-8")).hexdigest()[:10]
-    return os.path.join(base, "LineGuard", "logs", "watch-%s.log" % digest)
+    return os.path.join(base, "lintGuard", "logs", "watch-%s.log" % digest)
 
 def watch_pid_path(root):
     return os.path.join(os.path.abspath(root), STATE_DIR, "watch.pid")
@@ -459,7 +459,7 @@ def parent_pid_of(pid):
 
 def watch_tree_root_pid(pid):
     current = int(pid)
-    # 仅 PyInstaller onefile 需要上溯：父子进程映像同为 LineGuard.exe。
+    # 仅 PyInstaller onefile 需要上溯：父子进程映像同为 lintGuard.exe。
     # 源码运行时父进程也可能是 python.exe，不能按同名映像爬升。
     if not (is_windows() and is_frozen()):
         return current
@@ -557,7 +557,7 @@ def kill_watch_tree(pid):
 
 def kill_watch_instances(root):
     """Stop watch processes for this root; do not match install/stop/uninstall."""
-    from lineguard_proc import kill_matching_watch_instances
+    from lintguard_proc import kill_matching_watch_instances
     return kill_matching_watch_instances(root)
 
 def startup_dir():
@@ -568,10 +568,10 @@ def watch_id_hash(root):
     return hashlib.sha1(norm_path(root).encode("utf-8")).hexdigest()[:10]
 
 def shortcut_name(root):
-    return "LineGuard-watch-%s.lnk" % watch_id_hash(root)
+    return "lintGuard-watch-%s.lnk" % watch_id_hash(root)
 
 def watch_task_name(root):
-    return "LineGuard-watch-%s" % watch_id_hash(root)
+    return "lintGuard-watch-%s" % watch_id_hash(root)
 
 def _ps_quote(value):
     return "'" + str(value).replace("'", "''") + "'"
@@ -833,7 +833,7 @@ def issues_signature(issues):
 
 def format_violation_message(root, issues, checked, error_log):
     lines = [
-        "LineGuard 发现代码规范问题。",
+        "lintGuard 发现代码规范问题。",
         "",
         "项目: %s" % os.path.abspath(root),
         "检查文件数: %d" % len(checked or []),
@@ -902,12 +902,12 @@ class ViolationNotifier(object):
         self._last_sig = signature
         self._pending = None
         self._thread = threading.Thread(
-            target=self._run, args=(text,), name="LineGuardNotify", daemon=True)
+            target=self._run, args=(text,), name="lintGuardNotify", daemon=True)
         self._thread.start()
 
     def _run(self, text):
         try:
-            self.shower("LineGuard", text)
+            self.shower("lintGuard", text)
         except Exception:
             pass
         with self._lock:

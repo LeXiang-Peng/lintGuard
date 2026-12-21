@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""LineGuard: 代码行数与规范 lint，支持一键安装、git hook 拦截与保存监听。"""
+"""lintGuard: 给 AI Coding Agent 加硬规范，支持一键安装、git hook 拦截与保存监听。"""
 from __future__ import annotations
 
 import argparse, datetime, os, re, shlex, shutil, subprocess, sys, time
 
-from lineguard_config import (
+from lintguard_config import (
     CONFIG, EXCLUDE_DIRS, INCLUDE_DIRS, INCLUDE_EXTENSIONS, MAX_LINES_HARD_CAP,
     PROTECT_EXTENSION_RENAME,
 )
-from lineguard_protect import restore_extension_renames, snapshot_meta
-from lineguard_proc import (
+from lintguard_protect import restore_extension_renames, snapshot_meta
+from lintguard_proc import (
     WatchRunningError,
     existing_watch_message,
     find_existing_watch,
@@ -18,7 +18,7 @@ from lineguard_proc import (
     remove_watch_pid,
     stop_watch_task,
 )
-from lineguard_win import (
+from lintguard_win import (
     GuardError,
     ViolationNotifier,
     _desktop_candidates,
@@ -65,7 +65,7 @@ from lineguard_win import (
 )
 
 VERSION = "1.0.0"
-STATE_DIR = ".lineguard"
+STATE_DIR = ".lintguard"
 DEFAULT_MAX_LINES = MAX_LINES_HARD_CAP
 WATCH_INTERVAL = 1.0
 DEFAULT_EXTENSIONS = list(INCLUDE_EXTENSIONS)
@@ -471,12 +471,12 @@ def run_external(root, cfg, files):
 
 def print_report(issues, checked):
     if not issues:
-        print("LineGuard: 通过（检查 %d 个文件）" % len(checked))
+        print("lintGuard: 通过（检查 %d 个文件）" % len(checked))
         return
     grouped = {}
     for issue in issues:
         grouped.setdefault(issue.path, []).append(issue)
-    print("LineGuard: 发现 %d 个问题" % len(issues))
+    print("lintGuard: 发现 %d 个问题" % len(issues))
     for path, items in grouped.items():
         print("FAIL %s" % path)
         for issue in items:
@@ -532,7 +532,7 @@ def _error_log_now(now=None):
 
 def error_log_name(now=None):
     now = _error_log_now(now)
-    return "lineguard-errors-%s-%03d.log" % (
+    return "lintguard-errors-%s-%03d.log" % (
         now.strftime("%Y-%m-%d_%H-%M-%S"), now.microsecond // 1000)
 
 
@@ -617,7 +617,7 @@ def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False, notify=Tr
     notifier = ViolationNotifier(enabled=bool(hidden and notify), shower=show_violation_dialog)
     change_handle = None
     try:
-        print("LineGuard watch: 监听 %s" % root)
+        print("lintGuard watch: 监听 %s" % root)
         print("日志: %s" % log_path)
         print("说明: 保存监听只检查并提示，不能阻止编辑器保存；提交拦截由 git pre-commit 与 prepare-commit-msg hook 完成。")
         issues, checked, env_error = _watch_run_check(root, cfg)
@@ -667,12 +667,12 @@ def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False, notify=Tr
                 if not changed and not ext_issues:
                     continue
                 if ext_issues:
-                    print("LineGuard watch: 检测到 %d 个扩展名变更" % len(ext_issues), flush=True)
+                    print("lintGuard watch: 检测到 %d 个扩展名变更" % len(ext_issues), flush=True)
                     for issue in ext_issues:
                         print("FAIL %s" % issue.path)
                         print(issue.format())
                 if changed:
-                    print("LineGuard watch: 检测到 %d 个文件变更" % len(changed), flush=True)
+                    print("lintGuard watch: 检测到 %d 个文件变更" % len(changed), flush=True)
                     issues, checked, env_error = _watch_run_check(root, cfg, files=changed)
                 else:
                     issues, checked, env_error = [], [], False
@@ -680,7 +680,7 @@ def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False, notify=Tr
                 _watch_after_check(root, issues, checked, notifier)
                 notifier.wait_idle(0.2)
         except KeyboardInterrupt:
-            print("LineGuard watch: 已停止")
+            print("lintGuard watch: 已停止")
             return 0
     finally:
         if change_handle:
@@ -697,7 +697,7 @@ def ensure_state_dir(root):
     readme = os.path.join(state, "README.txt")
     if not os.path.exists(readme):
         with open(readme, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write("LineGuard 状态目录。请勿手动删除；卸载需要管理员权限。\n")
+            fh.write("lintGuard 状态目录。请勿手动删除；卸载需要管理员权限。\n")
     return state
 
 def stop_existing_watch(root):
@@ -747,7 +747,7 @@ def cmd_stop(root, elevate=True, elevated=False):
 
 def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevated=False):
     root = validate_install_root(root)
-    print("LineGuard 安装目录: %s" % root)
+    print("lintGuard 安装目录: %s" % root)
     if watch:
         refuse_if_watch_running(root, "安装器")
     if elevated and is_windows() and not is_admin():
@@ -828,12 +828,12 @@ def cmd_uninstall(root):
     state = os.path.join(root, STATE_DIR)
     if os.path.isdir(state):
         shutil.rmtree(state, ignore_errors=True)
-    print("LineGuard 已卸载: %s" % root)
+    print("lintGuard 已卸载: %s" % root)
     return 0
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog="LineGuard",
-                                     description="LineGuard 代码行数 lint：默认 1000 行上限。")
+    parser = argparse.ArgumentParser(prog="lintGuard",
+                                     description="lintGuard：给 AI Coding Agent 加硬规范。默认示例规则为单文件 1000 行上限。")
     parser.add_argument("--version", action="store_true", help="显示版本")
     sub = parser.add_subparsers(dest="command")
     p_check = sub.add_parser("check", help="检查项目或指定文件")
@@ -908,7 +908,7 @@ def _cli_command(argv):
 def maybe_show_startup_error(exc, command):
     if command == "check" or is_generic_elevate_failure(exc) or not _stdio_interactive():
         return
-    title = "LineGuard 重复启动" if isinstance(exc, WatchRunningError) else "LineGuard 无法启动"
+    title = "lintGuard 重复启动" if isinstance(exc, WatchRunningError) else "lintGuard 无法启动"
     try:
         show_message_box(title, str(exc))
     except Exception:
@@ -922,7 +922,7 @@ def main(argv=None):
     command = _cli_command(argv)
     try:
         if argv in (["--version"], ["-V"]):
-            print("LineGuard %s" % VERSION)
+            print("lintGuard %s" % VERSION)
             return 0
         if looks_like_install_flags(argv):
             ns = parser.parse_args(argv)
@@ -932,7 +932,7 @@ def main(argv=None):
                                elevated=ns.elevated)
         ns = parser.parse_args(argv)
         if ns.version:
-            print("LineGuard %s" % VERSION)
+            print("lintGuard %s" % VERSION)
             return 0
         if ns.command == "check":
             return cmd_check(resolve_check_root(ns.root), staged=ns.staged, files=ns.files)
