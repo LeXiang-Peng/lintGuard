@@ -20,7 +20,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 
 **LineGuard 的思路：不要把规范寄托在 Agent 的自觉上，而是把规范变成它会立刻撞上的失败条件。**
 
-- 保存时，`watch` 在后台立即检查并写入日志，Agent 和开发者都能看到。
+- 保存时，`watch` 在后台立即检查并写入日志；隐藏模式下发现违规会弹出可关闭的错误窗口，并在项目根目录追加带日期的错误日志。
 - 提交时，`pre-commit` hook 检查暂存区；违规直接非零退出，提交被拦下。
 - 1000 行是**硬上限**，源码配置不能调高，只能在打包前调低或按需增删规则。
 - 人写代码和 Agent 写代码共用同一套规则：没有“Agent 例外”。
@@ -32,7 +32,7 @@ AI Coding Agent 很会写代码，但也很容易制造工程问题：
 ## 核心特性
 
 - **一个文件就是安装器。** 不需要目标项目安装 Python，也不需要记命令。复制到项目根目录，以管理员身份运行即可。
-- **保存时后台监控。** `watch` 以管理员权限在后台隐藏运行，不显示黑窗口；检查结果写入用户日志。停止、结束或卸载监控需要管理员权限。
+- **保存时后台监控。** `watch` 以管理员权限在后台隐藏运行，不显示黑窗口或控制台；Windows 下用目录变更事件驱动，空闲时不反复遍历项目。发现违规时弹出可关闭的错误窗口，监控不中断，并在项目根目录写入 `lineguard-errors-YYYY-MM-DD.log`。停止、结束或卸载监控需要管理员权限。
 - **提交时拦得住。** `pre-commit` hook 检查**暂存区**内容；文件超限或违反规则时直接以非零退出码阻止提交。
 - **规则能扩展。** 内置规则可开关；支持逐行正则规则和任意外部命令。修改这些规则需要改 `lineguard_config.py` 并重新打包。
 - **安装后不易误删。** 核心文件通过管理员 ACL 与 Windows 高完整性标签保护；普通权限不能删除或改写，管理员可以卸载。
@@ -75,7 +75,7 @@ LineGuard: 通过（检查 1 个文件）
 
 ## 给 Agent 的使用方式
 
-1. 安装后，Agent 修改或保存文件时查看 watch 日志（`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`）；也可以直接运行 `LineGuard.exe check` 获取即时反馈。
+1. 安装后，Agent 修改或保存文件时查看 watch 日志（`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`）和项目根目录的 `lineguard-errors-YYYY-MM-DD.log`；隐藏后台发现违规时还会弹出可关闭的错误窗口。也可以直接运行 `LineGuard.exe check` 获取即时反馈。
 2. Agent 提交前由 `pre-commit` hook 强制验证；失败输出就是下一轮修复的指令。
 3. 对 Agent 明确三条纪律：**不得绕过 hook、不得删除保护文件、不得调高 1000 行上限**。
 
@@ -88,7 +88,7 @@ LineGuard: 通过（检查 1 个文件）
 | 1000 行硬上限 | 默认 1000 行通过，1001 行失败；源码配置不能调高超过 1000 |
 | 内置规范 | git 冲突标记、行尾空白、文件末尾缺少换行（空文件除外） |
 | 暂存区检查 | `check --staged` 使用 git index 内容，避免工作区已改短但暂存区仍超限 |
-| 保存监听 | `watch` 需管理员权限；后台隐藏运行，轮询变更文件并写日志。停止/结束/卸载需管理员 |
+| 保存监听 | `watch` 需管理员权限；后台隐藏运行，无窗口。Windows 下事件驱动监听保存，空闲不遍历项目；违规时弹窗可关闭，并追加根目录日期错误日志。停止/结束/卸载需管理员 |
 | 提交拦截 | git pre-commit hook 在违规时返回非零退出码 |
 | 规则扩展 | 打包前在 `lineguard_config.py` 中设置 `rules`、`regex_rules`、`external_commands` |
 | 可复现安装 | 无参数 exe 自动安装；`--no-elevate`/`--no-acl` 等隐藏开关用于测试 |
@@ -179,15 +179,18 @@ LineGuard.exe uninstall
 - 无参数运行 = 安装到 exe 所在目录。
 - 安装器需要以管理员身份运行（右键“以管理员身份运行”或双击后允许 UAC 提权）；取消 UAC 会报错退出。
 - `watch` 需要管理员权限。非管理员运行 `watch` 时会请求 UAC 并以管理员重新启动；取消 UAC 会报错退出。`--once` 会等待提权后的进程并返回其退出码。
-- 安装后与登录自启的 `watch` 使用 `--hidden`，在后台隐藏运行，不显示黑窗口。手动前台运行 `watch`（不带 `--hidden`）仍可在当前控制台调试。
+- 安装后与登录自启的 `watch` 使用 `--hidden`，在后台隐藏运行，不显示黑窗口或任何控制台窗口。手动前台运行 `watch`（不带 `--hidden`）仍可在当前控制台调试，违规信息输出到控制台。
+- 隐藏后台模式发现违规时，用独立线程弹出标题为 `LineGuard` 的错误窗口，内容包括项目根目录、前几条 FAIL 摘要和错误日志路径；点击“确定”即可关闭。弹窗不阻塞监控主循环，同一批错误不会重复弹出，错误内容变化后会再次提示。测试或自动场景可用隐藏开关 `--no-notify` 关闭弹窗。
+- Windows 下 `watch` 使用目录变更通知等待文件新增、改名、大小或最后写入变化，只在真正变化后扫描并检查；空闲时不按间隔遍历项目。非 Windows 或系统 API 失败时回退为轮询。`--interval` 用于回退轮询和变更后的短暂合并等待。
 - 停止、结束（`Stop-Process` / 结束进程）或卸载监控需要管理员权限。
 - `check` 不需要管理员权限。
-- 登录自启使用最高权限登录计划任务（`LineGuard-watch-<hash>`，当前用户、登录时、RunLevel Highest，Action 含 `watch --hidden`），不再使用普通权限启动快捷方式。
+- 登录自启使用最高权限登录计划任务（`LineGuard-watch-<hash>`，当前用户、登录时、RunLevel Highest，Action 含 `watch --hidden`），不再使用普通权限启动快捷方式。登录自启的含义是：**当前用户登录 Windows 之后**才启动 watch，不是系统开机但尚未登录时就运行。
 - 安装路径限制：桌面目录本身（含 OneDrive 重定向桌面）、盘符根目录、UNC 共享根目录会被拒绝；桌面下/磁盘下的子文件夹允许。
 - 不是 git 仓库时，安装会跳过 hook 并提示，不会执行 `git init`。
 - 安装不读取、不生成 `.lineguard.json`。若发现旧版该文件，会先重置 ACL 再删除，并打印已清理。源码配置非法（例如非法正则）时返回退出码 2。
 - 安装后核心文件（`LineGuard.exe`、git hook、`.lineguard\`）受管理员 ACL 与高完整性标签保护；普通权限不能删除或改写，管理员可以删除/卸载。`.lineguard` 状态目录（`watch.pid` / `README.txt`）保持不变。
-- 保存监听日志：`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`。
+- 保存监听运行日志：`%LOCALAPPDATA%\LineGuard\logs\watch-<hash>.log`。
+- 违规错误日志：仅在 watch 发现违规时，于**项目根目录**追加 `lineguard-errors-YYYY-MM-DD.log`（本地日期）。内容含时间戳、问题列表和检查文件数；无违规时不创建该文件。它与上面的用户运行日志不是同一个文件。`.log` 不在默认代码扩展名内，不参与 lint。
 
 ### 卸载
 
@@ -201,7 +204,8 @@ LineGuard.exe uninstall
 
 ## 边界与限制
 
-- **保存监听不能阻止编辑器保存。** 它是保存后的自动检查提示；真正硬拦截发生在 `git commit` 时。VS Code 的 `onWillSaveTextDocument` API 也不能取消保存。
+- **保存监听不能阻止编辑器保存。** 它是保存后的自动检查提示；真正硬拦截发生在 `git commit` 时。VS Code 的 `onWillSaveTextDocument` API 也不能取消保存。隐藏模式下的违规弹窗可以关闭，关闭后监控继续运行。
+- **登录自启不是开机自启。** 计划任务在当前用户登录 Windows 后启动 watch；系统已开机但用户尚未登录时不会运行。
 - **仅支持 Windows。** 安装器依赖 Windows UAC、`icacls` 与高完整性标签。
 - **提交拦截依赖 git。** 非 git 项目只安装 watch，不安装 hook。
 - **exe 未签名。** Windows SmartScreen 可能提示未知发布者；可自行从源码构建。
@@ -232,7 +236,7 @@ python lineguard.py watch --root <项目根>
 python lineguard.py watch --root <项目根> --hidden
 ```
 
-`watch` 需要管理员权限；源码运行时若当前不是管理员，会请求 UAC。`--hidden` 用于后台隐藏运行。`check` 不需要管理员。源码运行时 `lineguard.py` 会导入同目录的 `lineguard_config.py` 与 `lineguard_win.py`。
+`watch` 需要管理员权限；源码运行时若当前不是管理员，会请求 UAC。`--hidden` 用于后台隐藏运行。`--no-notify` 仅用于测试或自动场景，避免弹出违规窗口。`check` 不需要管理员。源码运行时 `lineguard.py` 会导入同目录的 `lineguard_config.py` 与 `lineguard_win.py`。
 
 ## 项目结构
 
@@ -263,6 +267,8 @@ lineguard/
 - 临时 git 仓库的 hook 安装、提交阻断、旧 hook 保留
 - 安装路径限制
 - watch 手动与自动启动、后台 `--hidden`、PID 与日志（测试使用 `--no-elevate`，不弹 UAC）
+- 事件驱动 watch 仍能检测保存；违规时写入根目录日期错误日志，无违规不生成
+- 隐藏模式违规通知去重、不阻塞主循环；`--no-notify` 关闭弹窗（测试不弹真实 MessageBox）
 - 登录计划任务名稳定可查，任务参数含 `--hidden`
 
 ## Contributing

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import datetime
 import json
 import os
 import shutil
@@ -435,7 +436,7 @@ class LineGuardWatchTests(unittest.TestCase):
 
     def test_watch_hidden_once_writes_pid_and_log(self):
         write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
-        r = run_lg(["watch", "--root", self.proj.dir, "--once", "--hidden", "--no-elevate"])
+        r = run_lg(["watch", "--root", self.proj.dir, "--once", "--hidden", "--no-elevate", "--no-notify"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         log_path = lineguard.watch_log_path(self.proj.dir)
         self.assertTrue(os.path.isfile(log_path), log_path)
@@ -541,10 +542,166 @@ class LineGuardWatchTests(unittest.TestCase):
         ns_hidden = parser.parse_args(
             ["watch", "--root", self.proj.dir, "--no-elevate", "--once", "--hidden"])
         self.assertTrue(ns_hidden.hidden)
+        ns_notify = parser.parse_args(
+            ["watch", "--root", self.proj.dir, "--no-elevate", "--once", "--hidden", "--no-notify"])
+        self.assertTrue(ns_notify.no_notify)
         argument = lineguard.watch_task_argument(self.proj.dir)
         self.assertIn("--hidden", argument)
         self.assertIn("watch --root", argument)
         self.assertIsInstance(lineguard.console_is_independent(), bool)
+
+    def _error_logs(self):
+        prefix = "lineguard-errors-"
+        return [name for name in os.listdir(self.proj.dir)
+                if name.startswith(prefix) and name.endswith(".log")]
+
+    def test_watch_once_writes_dated_error_log(self):
+        write(os.path.join(self.proj.dir, "bad.py"), lines_file(1001), newline=False)
+        r = run_lg(["watch", "--root", self.proj.dir, "--once", "--hidden",
+                    "--no-elevate", "--no-notify"])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        today = datetime.date.today().strftime("%Y-%m-%d")
+        log_name = "lineguard-errors-%s.log" % today
+        log_path = os.path.join(self.proj.dir, log_name)
+        self.assertTrue(os.path.isfile(log_path), log_path)
+        self.assertEqual(self._error_logs(), [log_name])
+        with open(log_path, "r", encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIn(today, content)
+        self.assertRegex(content, r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}")
+        self.assertIn("检查文件数:", content)
+        self.assertIn("bad.py", content)
+        self.assertIn("max_lines", content)
+        self.assertIn("1001", content)
+        user_log = lineguard.watch_log_path(self.proj.dir)
+        self.assertNotEqual(os.path.abspath(log_path), os.path.abspath(user_log))
+        try:
+            os.remove(user_log)
+        except OSError:
+            pass
+
+    def test_watch_once_no_error_log_when_clean(self):
+        write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
+        r = run_lg(["watch", "--root", self.proj.dir, "--once", "--no-elevate", "--no-notify"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self._error_logs(), [])
+        try:
+            os.remove(lineguard.watch_log_path(self.proj.dir))
+        except OSError:
+            pass
+
+    def test_watch_event_detects_save_and_writes_error_log(self):
+        write(os.path.join(self.proj.dir, "ok.py"), "print(1)\n", newline=False)
+        proc = subprocess.Popen(
+            py_cmd("watch", "--root", self.proj.dir, "--interval", "0.3",
+                   "--no-elevate", "--no-notify"),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            encoding="utf-8", errors="replace",
+        )
+        buf = []
+
+        def _reader():
+            try:
+                for line in proc.stdout:
+                    buf.append(line)
+            except Exception:
+                pass
+
+        threading.Thread(target=_reader, daemon=True).start()
+
+        def _stop():
+            if proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    pass
+            if proc.stdout:
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+            try:
+                os.remove(lineguard.watch_log_path(self.proj.dir))
+            except OSError:
+                pass
+
+        self.addCleanup(_stop)
+        time.sleep(1.2)
+        write(os.path.join(self.proj.dir, "ok.py"), lines_file(1001), newline=False)
+        deadline = time.time() + 8
+        hit = False
+        today = datetime.date.today().strftime("%Y-%m-%d")
+        log_path = os.path.join(self.proj.dir, "lineguard-errors-%s.log" % today)
+        while time.time() < deadline:
+            text = "".join(buf)
+            if ("max_lines" in text or "1001" in text) and os.path.isfile(log_path):
+                hit = True
+                break
+            time.sleep(0.2)
+        _stop()
+        self.assertTrue(hit, "事件驱动 watch 未报告超限或未写日期日志:\n" + "".join(buf))
+        with open(log_path, "r", encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIn("检查文件数:", content)
+        self.assertIn("max_lines", content)
+
+    def test_no_notify_hidden_once_returns_quickly(self):
+        write(os.path.join(self.proj.dir, "bad.py"), lines_file(1001), newline=False)
+        started = time.time()
+        r = run_lg(["watch", "--root", self.proj.dir, "--once", "--hidden",
+                    "--no-elevate", "--no-notify"], timeout=8)
+        self.assertLess(time.time() - started, 8)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stdout + r.stderr)
+        try:
+            os.remove(lineguard.watch_log_path(self.proj.dir))
+        except OSError:
+            pass
+
+    def test_notify_dedup_and_nonblocking(self):
+        calls = []
+        entered = threading.Event()
+        release = threading.Event()
+
+        def fake_box(title, text):
+            calls.append((title, text))
+            entered.set()
+            release.wait(5)
+            return 1
+
+        notifier = lineguard.ViolationNotifier(enabled=True, shower=fake_box)
+        started = time.time()
+        first = notifier.notify("sig-a", "error A")
+        elapsed = time.time() - started
+        self.assertTrue(first)
+        self.assertLess(elapsed, 0.5, "通知阻塞了调用方")
+        self.assertTrue(entered.wait(2), "通知线程未调用 MessageBox mock")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "LineGuard")
+        self.assertFalse(notifier.notify("sig-a", "error A again"))
+        self.assertFalse(notifier.notify("sig-b", "error B"))
+        self.assertEqual(len(calls), 1, "通知线程发生堆积")
+        release.set()
+        notifier.wait_idle(timeout=3)
+        deadline = time.time() + 3
+        while time.time() < deadline and len(calls) < 2:
+            time.sleep(0.05)
+        self.assertEqual(len(calls), 2, "错误变化后应再次提示")
+        self.assertIn("error B", calls[1][1])
+        self.assertFalse(notifier.notify("sig-b", "error B again"))
+        notifier.clear()
+        entered.clear()
+        release.set()
+        self.assertTrue(notifier.notify("sig-b", "error B after clear"))
+        notifier.wait_idle(timeout=3)
+        self.assertGreaterEqual(len(calls), 3)
+
+        disabled = lineguard.ViolationNotifier(enabled=False, shower=fake_box)
+        before = len(calls)
+        self.assertFalse(disabled.notify("sig-c", "should not show"))
+        time.sleep(0.1)
+        self.assertEqual(len(calls), before)
 
 
 class LineGuardCliTests(unittest.TestCase):

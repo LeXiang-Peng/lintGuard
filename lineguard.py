@@ -3,18 +3,22 @@
 """LineGuard: 代码行数与规范 lint，支持一键安装、pre-commit 拦截与保存监听。"""
 from __future__ import annotations
 
-import argparse, os, re, shlex, shutil, subprocess, sys, time
+import argparse, datetime, os, re, shlex, shutil, subprocess, sys, time
 
 from lineguard_config import CONFIG, EXCLUDE_DIRS, INCLUDE_EXTENSIONS, MAX_LINES_HARD_CAP
 from lineguard_win import (
     GuardError,
+    ViolationNotifier,
     _desktop_candidates,
     apply_acl,
+    close_change_notification,
     console_is_independent,
     create_logon_task,
+    drain_change_notification,
     elevate_and_wait,
     elevate_detached,
     find_hook_path,
+    format_violation_message,
     hide_own_console,
     is_admin,
     is_desktop_itself,
@@ -22,8 +26,11 @@ from lineguard_win import (
     is_frozen,
     is_unc_root,
     is_windows,
+    issues_signature,
     kill_watch_tree,
+    next_change_notification,
     norm_path,
+    open_change_notification,
     program_dir,
     protected_paths,
     remove_logon_task,
@@ -31,8 +38,10 @@ from lineguard_win import (
     reset_acl,
     self_argv,
     shortcut_name,
+    show_message_box,
     start_watch_process,
     validate_install_root,
+    wait_change_notification,
     watch_log_path,
     watch_pid_path,
     watch_task_argument,
@@ -411,7 +420,61 @@ class _Tee(object):
             try: stream.flush()
             except Exception: pass
 
-def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False):
+def error_log_name(day=None):
+    day = day or datetime.date.today()
+    return "lineguard-errors-%s.log" % day.strftime("%Y-%m-%d")
+
+
+def error_log_path(root, day=None):
+    return os.path.join(os.path.abspath(root), error_log_name(day))
+
+
+def append_error_log(root, issues, checked):
+    path = error_log_path(root)
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    lines = [
+        "======== %s ========" % stamp,
+        "项目: %s" % os.path.abspath(root),
+        "检查文件数: %d" % len(checked or []),
+        "问题数: %d" % len(issues or []),
+    ]
+    grouped = {}
+    for issue in issues or []:
+        grouped.setdefault(issue.path, []).append(issue)
+    for rel, items in grouped.items():
+        lines.append("FAIL %s" % rel)
+        for issue in items:
+            lines.append(issue.format())
+    lines.append("")
+    with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write("\n".join(lines) + "\n")
+    return path
+
+
+def show_violation_dialog(title, text):
+    return show_message_box(title, text)
+
+
+def _watch_run_check(root, cfg, files=None):
+    if files is None:
+        files = [full for full, _rel in iter_project_files(root, cfg)]
+    issues, checked, env_error = check_files(root, cfg, files, staged=False)
+    print_report(issues, checked)
+    sys.stdout.flush()
+    return issues, checked, env_error
+
+
+def _watch_after_check(root, issues, checked, notifier):
+    if not issues:
+        notifier.clear()
+        return None
+    path = append_error_log(root, issues, checked)
+    print("错误日志: %s" % path, flush=True)
+    notifier.notify(issues_signature(issues), format_violation_message(root, issues, checked, path))
+    return path
+
+
+def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False, notify=True):
     root = os.path.abspath(root)
     if not os.path.isdir(root):
         raise GuardError("项目根目录不存在: %s" % root)
@@ -427,17 +490,43 @@ def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False):
     logfh = open(log_path, "a", encoding="utf-8", buffering=1)
     old_out, old_err = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = _Tee(old_out, logfh), _Tee(old_err, logfh)
+    notifier = ViolationNotifier(enabled=bool(hidden and notify), shower=show_violation_dialog)
+    change_handle = None
     try:
         print("LineGuard watch: 监听 %s" % root)
         print("日志: %s" % log_path)
         print("说明: 保存监听只检查并提示，不能阻止编辑器保存；提交拦截由 git pre-commit hook 完成。")
-        code = cmd_check(root, staged=False)
+        issues, checked, env_error = _watch_run_check(root, cfg)
+        _watch_after_check(root, issues, checked, notifier)
+        notifier.wait_idle(1.0)
         if once:
-            return code
+            notifier.wait_idle()
+            return 2 if env_error else (1 if issues else 0)
         prev = snapshot_files(root, cfg)
+        if is_windows():
+            change_handle = open_change_notification(root)
+        debounce = max(0.2, float(interval))
+        wait_ms = int(max(200, min(debounce, 1.0) * 1000))
         try:
             while True:
-                time.sleep(max(0.2, float(interval)))
+                if change_handle:
+                    state = wait_change_notification(change_handle, wait_ms)
+                    if state is None:
+                        close_change_notification(change_handle)
+                        change_handle = None
+                        continue
+                    if not state:
+                        continue
+                    if not next_change_notification(change_handle):
+                        close_change_notification(change_handle)
+                        change_handle = None
+                    else:
+                        time.sleep(debounce)
+                        if not drain_change_notification(change_handle):
+                            close_change_notification(change_handle)
+                            change_handle = None
+                else:
+                    time.sleep(debounce)
                 try:
                     cfg = load_config(root)
                 except GuardError as exc:
@@ -450,13 +539,15 @@ def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False):
                 if not changed:
                     continue
                 print("LineGuard watch: 检测到 %d 个文件变更" % len(changed), flush=True)
-                issues, checked, env_error = check_files(root, cfg, changed, staged=False)
-                print_report(issues, checked)
-                sys.stdout.flush()
+                issues, checked, env_error = _watch_run_check(root, cfg, files=changed)
+                _watch_after_check(root, issues, checked, notifier)
+                notifier.wait_idle(0.2)
         except KeyboardInterrupt:
             print("LineGuard watch: 已停止")
             return 0
     finally:
+        if change_handle:
+            close_change_notification(change_handle)
         sys.stdout, sys.stderr = old_out, old_err
         try:
             logfh.close()
@@ -637,11 +728,12 @@ def build_parser():
     p_check.add_argument("--root", default=".")
     p_check.add_argument("--staged", action="store_true")
     p_check.add_argument("--files", nargs="*")
-    p_watch = sub.add_parser("watch", help="轮询监听保存并自动检查")
+    p_watch = sub.add_parser("watch", help="监听保存并自动检查")
     p_watch.add_argument("--root", default=".")
     p_watch.add_argument("--once", action="store_true")
     p_watch.add_argument("--interval", type=float, default=WATCH_INTERVAL)
     p_watch.add_argument("--hidden", action="store_true", help="隐藏控制台，在后台监控")
+    p_watch.add_argument("--no-notify", action="store_true", help=argparse.SUPPRESS)
     p_watch.add_argument("--no-elevate", action="store_true", help=argparse.SUPPRESS)
     p_watch.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     p_inst = sub.add_parser("install", help="安装到项目根目录")
@@ -709,6 +801,8 @@ def main(argv=None):
                     extra.append("--once")
                 if ns.hidden:
                     extra.append("--hidden")
+                if ns.no_notify:
+                    extra.append("--no-notify")
                 if float(ns.interval) != float(WATCH_INTERVAL):
                     extra.extend(["--interval", str(ns.interval)])
                 nshow = 0 if ns.hidden else 1
@@ -720,7 +814,8 @@ def main(argv=None):
                 return 0
             if ns.elevated and is_windows() and not is_admin():
                 raise GuardError("提权后仍无管理员权限，watch 已中止")
-            return cmd_watch(root, once=ns.once, interval=ns.interval, hidden=ns.hidden)
+            return cmd_watch(root, once=ns.once, interval=ns.interval, hidden=ns.hidden,
+                             notify=not ns.no_notify)
         if ns.command == "install":
             return cmd_install(default_root(ns.root), elevate=not ns.no_elevate, acl=not ns.no_acl,
                                watch=not ns.no_watch, shortcut=not (ns.no_shortcut or ns.no_watch),

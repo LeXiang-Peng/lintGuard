@@ -3,7 +3,7 @@
 """LineGuard Windows/安装辅助：路径校验、UAC、ACL、计划任务与后台 watch。"""
 from __future__ import annotations
 
-import ctypes, hashlib, os, subprocess, sys
+import ctypes, hashlib, os, subprocess, sys, threading
 from ctypes import wintypes
 
 STATE_DIR = ".lineguard"
@@ -518,6 +518,206 @@ def create_logon_task(root):
     print("已创建最高权限登录计划任务: %s" % name)
     remove_startup_shortcut(root)
     return name
+
+FILE_NOTIFY_CHANGE_FILE_NAME = 0x00000001
+FILE_NOTIFY_CHANGE_DIR_NAME = 0x00000002
+FILE_NOTIFY_CHANGE_SIZE = 0x00000008
+FILE_NOTIFY_CHANGE_LAST_WRITE = 0x00000010
+WATCH_CHANGE_FLAGS = (
+    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME
+    | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE
+)
+WAIT_OBJECT_0 = 0
+WAIT_TIMEOUT = 0x00000102
+MB_OK = 0x00000000
+MB_ICONERROR = 0x00000010
+MB_SETFOREGROUND = 0x00010000
+MB_TOPMOST = 0x00040000
+NOTIFY_ISSUE_LIMIT = 5
+
+
+def _handle_invalid(handle):
+    if handle in (None, 0):
+        return True
+    try:
+        value = int(handle)
+    except (TypeError, ValueError):
+        return True
+    return value in (-1, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+
+
+def _kernel32_watch():
+    kernel32 = ctypes.windll.kernel32
+    kernel32.FindFirstChangeNotificationW.argtypes = [
+        wintypes.LPCWSTR, wintypes.BOOL, wintypes.DWORD]
+    kernel32.FindFirstChangeNotificationW.restype = wintypes.HANDLE
+    kernel32.FindNextChangeNotification.argtypes = [wintypes.HANDLE]
+    kernel32.FindNextChangeNotification.restype = wintypes.BOOL
+    kernel32.FindCloseChangeNotification.argtypes = [wintypes.HANDLE]
+    kernel32.FindCloseChangeNotification.restype = wintypes.BOOL
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    return kernel32
+
+
+def open_change_notification(root):
+    if not is_windows():
+        return None
+    try:
+        handle = _kernel32_watch().FindFirstChangeNotificationW(
+            os.path.abspath(root), True, WATCH_CHANGE_FLAGS)
+    except Exception:
+        return None
+    return None if _handle_invalid(handle) else handle
+
+
+def next_change_notification(handle):
+    if not is_windows() or _handle_invalid(handle):
+        return False
+    try:
+        return bool(_kernel32_watch().FindNextChangeNotification(handle))
+    except Exception:
+        return False
+
+
+def close_change_notification(handle):
+    if not is_windows() or _handle_invalid(handle):
+        return
+    try:
+        _kernel32_watch().FindCloseChangeNotification(handle)
+    except Exception:
+        pass
+
+
+def wait_change_notification(handle, timeout_ms):
+    """True=changed, False=timeout, None=API failure."""
+    if not is_windows() or _handle_invalid(handle):
+        return None
+    try:
+        result = int(_kernel32_watch().WaitForSingleObject(handle, int(timeout_ms)))
+    except Exception:
+        return None
+    if result == WAIT_OBJECT_0:
+        return True
+    if result == WAIT_TIMEOUT:
+        return False
+    return None
+
+
+def drain_change_notification(handle):
+    while True:
+        state = wait_change_notification(handle, 0)
+        if state is None:
+            return False
+        if not state:
+            return True
+        if not next_change_notification(handle):
+            return False
+
+
+def show_message_box(title, text):
+    if not is_windows():
+        return 0
+    try:
+        flags = MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST
+        return int(ctypes.windll.user32.MessageBoxW(None, str(text), str(title), flags))
+    except Exception:
+        return 0
+
+
+def issues_signature(issues):
+    return "\n".join(
+        "%s|%s|%s|%s" % (getattr(i, "path", ""), getattr(i, "rule_id", ""),
+                         getattr(i, "line", "") or "", getattr(i, "message", ""))
+        for i in (issues or [])
+    )
+
+
+def format_violation_message(root, issues, checked, error_log):
+    lines = [
+        "LineGuard 发现代码规范问题。",
+        "",
+        "项目: %s" % os.path.abspath(root),
+        "检查文件数: %d" % len(checked or []),
+        "问题数: %d" % len(issues or []),
+        "",
+    ]
+    shown = 0
+    grouped = {}
+    for issue in issues or []:
+        grouped.setdefault(issue.path, []).append(issue)
+    for path, items in grouped.items():
+        if shown >= NOTIFY_ISSUE_LIMIT:
+            break
+        lines.append("FAIL %s" % path)
+        for issue in items:
+            if shown >= NOTIFY_ISSUE_LIMIT:
+                break
+            lines.append(issue.format())
+            shown += 1
+    remain = max(0, len(issues or []) - shown)
+    if remain:
+        lines.append("其余 %d 条见错误日志。" % remain)
+    lines.extend([
+        "",
+        "错误日志: %s" % error_log,
+        "",
+        "监控仍在后台继续运行。点击“确定”关闭本窗口。",
+    ])
+    return "\n".join(lines)
+
+
+class ViolationNotifier(object):
+    def __init__(self, enabled=True, shower=None):
+        self.enabled = bool(enabled)
+        self.shower = shower or show_message_box
+        self._lock = threading.Lock()
+        self._last_sig = None
+        self._thread = None
+        self._pending = None
+
+    def notify(self, signature, text):
+        if not self.enabled or not signature:
+            return False
+        with self._lock:
+            if signature == self._last_sig:
+                return False
+            if self._thread is not None and self._thread.is_alive():
+                self._pending = (signature, text)
+                return False
+            self._start_locked(signature, text)
+            return True
+
+    def clear(self):
+        with self._lock:
+            self._last_sig = None
+            self._pending = None
+
+    def wait_idle(self, timeout=None):
+        thread = None
+        with self._lock:
+            thread = self._thread
+        if thread is not None:
+            thread.join(timeout)
+
+    def _start_locked(self, signature, text):
+        self._last_sig = signature
+        self._pending = None
+        self._thread = threading.Thread(
+            target=self._run, args=(text,), name="LineGuardNotify", daemon=True)
+        self._thread.start()
+
+    def _run(self, text):
+        try:
+            self.shower("LineGuard", text)
+        except Exception:
+            pass
+        with self._lock:
+            pending = self._pending
+            self._pending = None
+            if pending and pending[0] != self._last_sig:
+                self._start_locked(pending[0], pending[1])
+
 
 def start_watch_process(root, no_elevate=None):
     root_abs = os.path.abspath(root)
