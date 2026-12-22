@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""AI Coding Agent 写前拦截：PreToolUse hook 与配置安装。"""
+"""AI Coding Agent 写前拦截核心；各 Agent 的安装与协议见 lintguard_adapters/。"""
 from __future__ import annotations
 
 import base64
@@ -8,16 +8,11 @@ import os
 import sys
 import tempfile
 
-from lintguard_win import GuardError, self_argv
+from lintguard_adapters import get_adapter, get_adapters, unadapted_notices
+from lintguard_adapters.base import AdapterContext
+from lintguard_win import self_argv
 
-TIMEOUT = 30
-CLAUDE_SETTINGS = ".claude/settings.json"
-CURSOR_HOOKS = ".cursor/hooks.json"
-CODEX_HOOKS = ".codex/hooks.json"
 STATE_FILE = os.path.join(".lintguard", "agent_hooks.json")
-CLAUDE_MATCHER = "Write|Edit|MultiEdit"
-CURSOR_MATCHER = "Write|Edit|MultiEdit|apply_patch"
-CODEX_MATCHER = "apply_patch|Edit|Write"
 MAX_SHOWN_ISSUES = 8
 
 
@@ -97,174 +92,52 @@ def _save_state(root, state):
         pass
 
 
-def _looks_like_our_command(command):
-    if not isinstance(command, str):
-        return False
-    return "hook" in command and "--root" in command and "lintguard" in command.lower()
-
-
-def _is_our_command(command, known):
-    if not isinstance(command, str):
-        return False
-    return command in known or _looks_like_our_command(command)
-
-
-def _strip_claude_like(doc, known):
-    hooks = doc.get("hooks") if isinstance(doc, dict) else None
-    if not isinstance(hooks, dict):
-        return doc
-    for event in list(hooks):
-        groups = hooks.get(event)
-        if not isinstance(groups, list):
-            continue
-        kept_groups = []
-        for group in groups:
-            if not isinstance(group, dict):
-                kept_groups.append(group)
-                continue
-            handlers = group.get("hooks")
-            if not isinstance(handlers, list):
-                kept_groups.append(group)
-                continue
-            kept = [h for h in handlers
-                    if not (isinstance(h, dict) and _is_our_command(h.get("command"), known))]
-            if kept:
-                if len(kept) != len(handlers):
-                    group = dict(group)
-                    group["hooks"] = kept
-                kept_groups.append(group)
-        if kept_groups:
-            hooks[event] = kept_groups
-        else:
-            hooks.pop(event, None)
-    if not hooks:
-        doc.pop("hooks", None)
-    return doc
-
-
-def _strip_cursor(doc, known):
-    hooks = doc.get("hooks") if isinstance(doc, dict) else None
-    if not isinstance(hooks, dict):
-        return doc
-    for event in list(hooks):
-        entries = hooks.get(event)
-        if not isinstance(entries, list):
-            continue
-        kept = [e for e in entries
-                if not (isinstance(e, dict) and _is_our_command(e.get("command"), known))]
-        if kept:
-            hooks[event] = kept
-        else:
-            hooks.pop(event, None)
-    if not hooks:
-        doc.pop("hooks", None)
-    return doc
-
-
-def _claude_handler(command, with_on_failure=True):
-    handler = {"type": "command", "command": command, "timeout": TIMEOUT}
-    if with_on_failure:
-        handler["onFailure"] = "block"
-    return handler
-
-
-def _insert_claude_like(doc, event, matcher, handler):
-    if not isinstance(doc, dict):
-        raise GuardError("agent hook 配置必须是 JSON 对象")
-    hooks = doc.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        raise GuardError("agent hook 配置的 hooks 必须是对象")
-    groups = hooks.setdefault(event, [])
-    if not isinstance(groups, list):
-        raise GuardError("agent hook 配置的 hooks.%s 必须是数组" % event)
-    groups.append({"matcher": matcher, "hooks": [handler]})
-
-
-def _insert_cursor(doc, command, matcher):
-    if not isinstance(doc, dict):
-        raise GuardError("Cursor hook 配置必须是 JSON 对象")
-    doc.setdefault("version", 1)
-    hooks = doc.setdefault("hooks", {})
-    if not isinstance(hooks, dict):
-        raise GuardError("Cursor hook 配置的 hooks 必须是对象")
-    entries = hooks.setdefault("preToolUse", [])
-    if not isinstance(entries, list):
-        raise GuardError("Cursor hook 配置的 hooks.preToolUse 必须是数组")
-    entries.append({
-        "command": command, "matcher": matcher,
-        "timeout": TIMEOUT, "failClosed": True,
-    })
-
-
-def _is_empty_doc(doc):
-    if not isinstance(doc, dict):
-        return False
-    return not doc or set(doc) <= {"version"} or (
-        set(doc) <= {"version", "hooks"} and not doc.get("hooks"))
+def _print_unadapted_notices(root):
+    try:
+        notices = unadapted_notices(root)
+    except Exception:
+        return
+    for item in notices:
+        print("提示: 检测到 %s，但还没有已注册的写前适配器；无法在写入前自动拦截。" % item["name"])
+        print("      请遵守项目的代码硬规范，不要写入违规代码；保存监听与 git hook 仍会兜底。")
+        print("      适配器接入见 docs/adapters.md。")
 
 
 def install_agent_hooks(root):
-    """写入 Claude Code / Cursor / Codex 的项目级写前 hook，保留已有配置。"""
+    """按注册表调用各 Agent 适配器，保留配置中其他人的内容。"""
     root = os.path.abspath(root)
     state = _load_state(root)
     known = set(str(v) for v in state["commands"].values())
     created = set(state["created"])
-    claude_cmd = hook_command(root)
-    cursor_cmd = claude_cmd
-    codex_cmd = hook_command(root, "codex")
-    plans = (
-        ("claude", CLAUDE_SETTINGS, claude_cmd, CLAUDE_MATCHER, True),
-        ("cursor", CURSOR_HOOKS, cursor_cmd, CURSOR_MATCHER, False),
-        ("codex", CODEX_HOOKS, codex_cmd, CODEX_MATCHER, True),
-    )
+    command = hook_command(root)
     installed, commands, skipped = [], {}, []
-    for agent, rel, command, matcher, claude_like in plans:
-        path = os.path.join(root, rel.replace("/", os.sep))
-        existed = os.path.exists(path)
+    for adapter in get_adapters():
+        ctx = AdapterContext(root, command, hook_command(root, adapter.id), known, created)
         try:
-            doc = _load_json(path) if existed else {}
-            if agent == "cursor":
-                doc = _strip_cursor(doc, known)
-                _insert_cursor(doc, command, matcher)
-            else:
-                doc = _strip_claude_like(doc, known)
-                with_failure = agent == "claude"
-                _insert_claude_like(doc, "PreToolUse", matcher,
-                                    _claude_handler(command, with_failure))
-            _write_json(path, doc)
-        except (OSError, ValueError, GuardError) as exc:
-            skipped.append("%s (%s)" % (agent, exc))
-            print("警告: 已跳过 %s 写前 hook: %s" % (rel, exc))
+            adapter.install(ctx)
+        except Exception as exc:
+            skipped.append("%s (%s)" % (adapter.id, exc))
+            print("警告: 已跳过 %s 写前 hook: %s" % (adapter.id, exc))
             continue
-        if not existed:
-            created.add(rel)
-        commands[agent] = command
-        installed.append(agent)
+        created |= ctx.created
+        commands[adapter.id] = command
+        installed.append(adapter.id)
     _save_state(root, {"commands": commands, "created": sorted(created)})
+    _print_unadapted_notices(root)
     return installed, skipped
 
 
 def uninstall_agent_hooks(root):
-    """只移除 lintGuard 写入的 hook，保留同一文件中其他用户的 hook。"""
+    """调用所有已注册适配器，只移除它们自己写入的 hook 条目。"""
     root = os.path.abspath(root)
     state = _load_state(root)
     known = set(str(v) for v in state["commands"].values())
     created = set(state["created"])
-    for rel, cursor in ((CLAUDE_SETTINGS, False), (CURSOR_HOOKS, True), (CODEX_HOOKS, False)):
-        path = os.path.join(root, rel.replace("/", os.sep))
-        if not os.path.isfile(path):
-            continue
+    for adapter in get_adapters():
+        ctx = AdapterContext(root, "", "", known, created)
         try:
-            doc = _load_json(path)
-            doc = _strip_cursor(doc, known) if cursor else _strip_claude_like(doc, known)
-            if rel in created and _is_empty_doc(doc):
-                os.remove(path)
-                parent = os.path.dirname(path)
-                if os.path.isdir(parent) and not os.listdir(parent):
-                    os.rmdir(parent)
-                continue
-            _write_json(path, doc)
-        except (OSError, ValueError):
+            adapter.uninstall(ctx)
+        except Exception:
             continue
     try:
         os.remove(_state_path(root))
@@ -283,20 +156,6 @@ def _text_of_file(path):
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
     return data.decode("utf-8", "replace")
-
-
-def _tool_name(payload):
-    return str(_first(payload, "tool_name", "toolName") or "").strip()
-
-
-def _tool_input(payload):
-    value = _first(payload, "tool_input", "toolInput", "toolArgs", "tool_args")
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError:
-            return {}
-    return value if isinstance(value, dict) else {}
 
 
 def _tool_kind(name):
@@ -549,39 +408,40 @@ def format_block_message(issues):
     return "\n".join(lines)
 
 
-def detect_agent(payload, hint=None):
+def _no_adapter_response(payload, hint):
+    suffix = ("（--agent %s）" % hint) if hint else ""
+    message = ("lintGuard: 未找到适用于本次调用的写前适配器%s；无法在写入前自动检查，本次工具调用已放行。"
+               "请仍遵守项目的代码硬规范，不要写入违规代码；保存监听与 git commit 仍会检查。"
+               "适配器接入见 docs/adapters.md。" % suffix)
+    cursor_like = (payload.get("hook_event_name") == "preToolUse" or "cursor_version" in payload
+                   or os.environ.get("CURSOR_PROJECT_DIR") or os.environ.get("CURSOR_VERSION"))
+    allowed = json.dumps({"permission": "allow"}, ensure_ascii=True) if cursor_like else ""
+    return 0, allowed, message
+
+
+def resolve_adapter(payload, hint=None):
+    """按载荷特征或 --agent 找到一个已注册的适配器；找不到时返回 None。"""
     env = os.environ
     if env.get("COPILOT_PROJECT_DIR") or env.get("COPILOT_HOOK_DIR"):
-        return "copilot"
-    if payload.get("hook_event_name") == "preToolUse" or "cursor_version" in payload:
-        return "cursor"
-    if hint in ("claude", "cursor", "copilot", "codex"):
-        return hint
-    if payload.get("tool_name") == "apply_patch" or "turn_id" in payload:
-        return "codex"
-    if "timestamp" in payload and "session_id" in payload and "transcript_path" not in payload:
-        return "copilot"
-    return "claude"
+        return get_adapter("claude")
+    if hint:
+        return get_adapter(hint)
+    if (payload.get("hook_event_name") == "preToolUse" or "cursor_version" in payload
+            or env.get("CURSOR_PROJECT_DIR") or env.get("CURSOR_VERSION")):
+        return get_adapter("cursor")
+    for adapter in get_adapters():
+        if adapter.claims(payload, env):
+            return adapter
+    return None
 
 
-def _allow_response(agent):
-    if agent == "cursor":
-        return 0, json.dumps({"permission": "allow"}, ensure_ascii=True), ""
-    return 0, "", ""
-
-
-def _deny_response(agent, message):
-    if agent == "cursor":
-        data = {"permission": "deny", "user_message": message, "agent_message": message}
-    elif agent == "copilot":
-        data = {"permissionDecision": "deny", "permissionDecisionReason": message}
-    else:
-        data = {"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": message,
-        }}
-    return 0, json.dumps(data, ensure_ascii=True), ""
+def _hook_root(payload, root):
+    if not root:
+        root = _first(payload, "cwd", "workspaceRoot", "workspace_root")
+        if not root:
+            roots = _first(payload, "workspace_roots", "workspaceRoots")
+            root = roots[0] if isinstance(roots, list) and roots else os.getcwd()
+    return os.path.abspath(root)
 
 
 def handle_hook(raw, root=None, agent_hint=None):
@@ -592,23 +452,22 @@ def handle_hook(raw, root=None, agent_hint=None):
         return 2, "", "lintGuard hook: 输入不是合法 JSON，已阻止本次工具调用。"
     if not isinstance(payload, dict):
         return 2, "", "lintGuard hook: 输入格式无法识别，已阻止本次工具调用。"
-    if not root:
-        root = _first(payload, "cwd", "workspaceRoot", "workspace_root")
-        if not root:
-            roots = _first(payload, "workspace_roots", "workspaceRoots")
-            root = roots[0] if isinstance(roots, list) and roots else os.getcwd()
-    root = os.path.abspath(root)
-    agent = detect_agent(payload, agent_hint)
+    adapter = resolve_adapter(payload, agent_hint)
+    if adapter is None:
+        return _no_adapter_response(payload, agent_hint)
+    root = _hook_root(payload, root)
     if not os.path.isdir(root):
-        return _deny_response(agent, "lintGuard hook: 项目根目录不存在: %s" % root)
+        return adapter.deny(payload, "lintGuard hook: 项目根目录不存在: %s" % root)
     try:
         import lintguard as lg
         cfg = lg.load_config(root)
-        name = _tool_name(payload)
+        normalized = adapter.normalize(payload)
+        if normalized is None:
+            return adapter.allow(payload)
+        name, args = normalized
         kind = _tool_kind(name)
         if kind is None:
-            return _allow_response(agent)
-        args = _tool_input(payload)
+            return adapter.allow(payload)
         cwd = _first(payload, "cwd") or root
         proposals = _proposals(kind, args, root, cwd)
         issues = []
@@ -618,12 +477,12 @@ def handle_hook(raw, root=None, agent_hint=None):
                 continue
             issues.extend(check_proposed(root, cfg, rel, text))
         if not issues:
-            return _allow_response(agent)
-        return _deny_response(agent, format_block_message(issues))
+            return adapter.allow(payload)
+        return adapter.deny(payload, format_block_message(issues))
     except HookInputError as exc:
-        return _deny_response(agent, "lintGuard 无法确认本次写入是否合规，已阻止：%s" % exc)
+        return adapter.deny(payload, "lintGuard 无法确认本次写入是否合规，已阻止：%s" % exc)
     except Exception as exc:  # fail closed: never let a broken guard silently allow writes
-        return _deny_response(agent, "lintGuard 写前检查出错，已阻止：%s" % exc)
+        return adapter.deny(payload, "lintGuard 写前检查出错，已阻止：%s" % exc)
 
 
 def cmd_hook(root=None, agent=None, raw=None, out=None, err=None):

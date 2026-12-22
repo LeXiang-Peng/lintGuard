@@ -10,12 +10,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SRC = os.path.join(ROOT, "lintguard.py")
 sys.path.insert(0, ROOT)
 import lintguard  # noqa: E402
 import lintguard_agent as agent  # noqa: E402
+import lintguard_adapters as registry  # noqa: E402
+from lintguard_adapters.base import AgentAdapter, is_ours_command  # noqa: E402
 
 
 def lines_file(n):
@@ -40,7 +45,8 @@ def run_hook(payload, root, agent=None, raw=None, env=None):
 
 
 def claude_write(path, content):
-    return {"tool_name": "Write", "tool_input": {"file_path": path, "content": content}}
+    return {"hook_event_name": "PreToolUse", "tool_name": "Write",
+            "tool_input": {"file_path": path, "content": content}}
 
 
 class HookTests(unittest.TestCase):
@@ -70,7 +76,7 @@ class HookTests(unittest.TestCase):
         write(path, lines_file(990))
         old = "line 990"
         new = old + "\n" + "\n".join("extra %d" % i for i in range(20))
-        payload = {"tool_name": "Edit", "tool_input": {
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {
             "file_path": path, "old_string": old, "new_string": new}}
         r = run_hook(payload, self.dir)
         data = json.loads(r.stdout)
@@ -82,7 +88,7 @@ class HookTests(unittest.TestCase):
     def test_claude_multiedit_denies(self):
         path = os.path.join(self.dir, "multi.py")
         write(path, lines_file(990))
-        payload = {"tool_name": "MultiEdit", "tool_input": {
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "MultiEdit", "tool_input": {
             "file_path": path,
             "edits": [
                 {"old_string": "line 990\n", "new_string": "line 990\n" + lines_file(11)},
@@ -94,7 +100,7 @@ class HookTests(unittest.TestCase):
     def test_edit_with_missing_old_string_does_not_block(self):
         path = os.path.join(self.dir, "nomatch.py")
         write(path, lines_file(990))
-        payload = {"tool_name": "Edit", "tool_input": {
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {
             "file_path": path, "old_string": "not in file", "new_string": "anything"}}
         r = run_hook(payload, self.dir)
         self.assertEqual(r.returncode, 0)
@@ -195,7 +201,7 @@ class ConfigPatchTests(unittest.TestCase):
         lintguard.CONFIG = cfg
         path = os.path.join(self.dir, "a.py")
         code, out, _err = agent.handle_hook(
-            json.dumps({"tool_name": "Write", "tool_input": {
+            json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {
                 "file_path": path, "content": "x = 1  # TODO\n"}}), root=self.dir)
         self.assertEqual(code, 0)
         self.assertIn("no_todo", json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"])
@@ -208,14 +214,14 @@ class ConfigPatchTests(unittest.TestCase):
         lintguard.CONFIG = cfg
         path = os.path.join(self.dir, "a.py")
         code, out, _err = agent.handle_hook(
-            json.dumps({"tool_name": "Write", "tool_input": {
+            json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {
                 "file_path": path, "content": "BAD = 1\n"}}), root=self.dir)
         self.assertEqual(code, 0)
         data = json.loads(out)["hookSpecificOutput"]
         self.assertEqual(data["permissionDecision"], "deny")
         self.assertIn("block_bad", data["permissionDecisionReason"])
         code2, out2, _err = agent.handle_hook(
-            json.dumps({"tool_name": "Write", "tool_input": {
+            json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {
                 "file_path": path, "content": "GOOD = 1\n"}}), root=self.dir)
         self.assertEqual(code2, 0)
         self.assertEqual(out2, "")
@@ -343,6 +349,144 @@ class InstallTests(unittest.TestCase):
             errors="replace", timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+
+class DummyAdapter(AgentAdapter):
+    id = "dummy"
+    name = "Dummy Agent"
+
+    def claims(self, payload, env):
+        return "dummy_call" in payload
+
+    def normalize(self, payload):
+        return payload.get("dummy_call"), payload.get("dummy_args") or {}
+
+    def install(self, ctx):
+        doc = ctx.load(".dummy/hooks.json")
+        doc["command"] = ctx.command
+        ctx.save(".dummy/hooks.json", doc)
+
+    def uninstall(self, ctx):
+        rel = ".dummy/hooks.json"
+        if os.path.isfile(ctx.path(rel)):
+            ctx.remove(rel)
+
+    def deny(self, payload, message):
+        return 0, json.dumps({"dummy_decision": "deny", "dummy_reason": message}), ""
+
+
+class BrokenAdapter(AgentAdapter):
+    id = "broken"
+    name = "Broken"
+
+    def install(self, ctx):
+        raise RuntimeError("boom")
+
+    def uninstall(self, ctx):
+        raise RuntimeError("boom")
+
+    def deny(self, payload, message):
+        return 1, "", ""
+
+
+class AdapterRegistryTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="lintguard-adapter-")
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def test_third_party_adapter_can_install_and_handle(self):
+        old = registry.ADAPTERS
+        registry.ADAPTERS = old + (DummyAdapter(),)
+        self.addCleanup(setattr, registry, "ADAPTERS", old)
+        installed, skipped = agent.install_agent_hooks(self.dir)
+        self.assertEqual(installed, ["claude", "cursor", "codex", "dummy"])
+        self.assertEqual(skipped, [])
+        with open(os.path.join(self.dir, ".dummy", "hooks.json"), encoding="utf-8") as fh:
+            doc = json.load(fh)
+        self.assertEqual(doc["command"], agent.hook_command(self.dir))
+        payload = {"dummy_call": "Write", "dummy_args": {
+            "file_path": os.path.join(self.dir, "d.py"), "content": lines_file(1001)}}
+        code, out, err = agent.handle_hook(json.dumps(payload), root=self.dir)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["dummy_decision"], "deny")
+        self.assertIn("max_lines", json.loads(out)["dummy_reason"])
+        agent.uninstall_agent_hooks(self.dir)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, ".dummy", "hooks.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, ".claude", "settings.json")))
+
+    def test_unknown_agent_hint_warns_and_does_not_block(self):
+        payload = claude_write(os.path.join(self.dir, "x.py"), lines_file(1001))
+        r = run_hook(payload, self.dir, agent="qoder")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "")
+        self.assertIn("未找到", r.stderr)
+        self.assertIn("qoder", r.stderr)
+        self.assertIn("代码硬规范", r.stderr)
+        self.assertIn("docs/adapters.md", r.stderr)
+
+    def test_unknown_payload_warns_and_does_not_block(self):
+        payload = {"type": "some-other-agent.tool.before", "path": "x.py", "text": "x = 1"}
+        r = run_hook(payload, self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "")
+        self.assertIn("未找到", r.stderr)
+
+    def test_missing_cursor_adapter_still_returns_valid_allow_json(self):
+        old = registry.ADAPTERS
+        registry.ADAPTERS = tuple(a for a in old if a.id != "cursor")
+        self.addCleanup(setattr, registry, "ADAPTERS", old)
+        payload = {"hook_event_name": "preToolUse", "tool_name": "Write",
+                   "tool_input": {"path": os.path.join(self.dir, "x.py"), "contents": "x = 1\n"}}
+        code, out, err = agent.handle_hook(json.dumps(payload), root=self.dir)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {"permission": "allow"})
+        self.assertIn("未找到", err)
+
+    def test_broken_adapter_does_not_break_other_adapters(self):
+        old = registry.ADAPTERS
+        registry.ADAPTERS = old + (BrokenAdapter(),)
+        self.addCleanup(setattr, registry, "ADAPTERS", old)
+        buf = StringIO()
+        with redirect_stdout(buf):
+            installed, skipped = agent.install_agent_hooks(self.dir)
+        self.assertEqual(installed, ["claude", "cursor", "codex"])
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("broken", skipped[0])
+        self.assertIn("boom", buf.getvalue())
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, ".cursor", "hooks.json")))
+
+    def test_no_adapters_registered_is_harmless(self):
+        old = registry.ADAPTERS
+        registry.ADAPTERS = ()
+        self.addCleanup(setattr, registry, "ADAPTERS", old)
+        buf = StringIO()
+        with redirect_stdout(buf):
+            installed, skipped = agent.install_agent_hooks(self.dir)
+        self.assertEqual(installed, [])
+        self.assertEqual(skipped, [])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, ".claude")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, ".cursor")))
+        self.assertFalse(os.path.exists(os.path.join(self.dir, ".codex")))
+        agent.uninstall_agent_hooks(self.dir)
+        self.assertFalse(os.path.exists(os.path.join(self.dir, ".lintguard", "agent_hooks.json")))
+
+    def test_unadapted_agent_detection_and_install_hint(self):
+        home = os.path.join(self.dir, "home")
+        os.makedirs(os.path.join(home, ".qoder-cn"), exist_ok=True)
+        env = {"USERPROFILE": home, "HOME": home, "PATH": ""}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(registry.shutil, "which", return_value=None):
+            notices = registry.unadapted_notices(self.dir)
+            self.assertEqual([item["id"] for item in notices], ["qoder"])
+            buf = StringIO()
+            with redirect_stdout(buf):
+                agent.install_agent_hooks(self.dir)
+        self.assertIn("Qoder CN", buf.getvalue())
+        self.assertIn("代码硬规范", buf.getvalue())
+        self.assertIn("docs/adapters.md", buf.getvalue())
+
+    def test_encoded_command_is_recognized_without_state(self):
+        self.assertTrue(is_ours_command(agent.hook_command(self.dir), set()))
 
 
 if __name__ == "__main__":

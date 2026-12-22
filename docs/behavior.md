@@ -50,6 +50,7 @@
 - 安装器写入 `.claude/settings.json`（Claude Code；Copilot CLI 也会读取）、`.cursor/hooks.json` 与 `.codex/hooks.json`，只追加 lintGuard 条目；卸载时移除这些条目，保留其他设置和 hook。
 - `Write`、`Edit`、`MultiEdit`、`apply_patch` 执行前检查候选内容，违规时返回 deny；Agent 会收到 FAIL 摘要，文件不会落盘。规则与 `check` 相同，外部命令检查的是临时副本。
 - 只覆盖对应文件写入工具；shell 命令、未接入 hook 的工具或关闭 hook 仍可绕过。Codex 首次使用需在 `/hooks` 中信任项目 hook；Copilot CLI 需信任项目目录。
+- 适配器注册表见 `lintguard_adapters/`。未适配的 Agent 不写配置；检测到 Qoder CN、OpenCode、DeepSeek Harness 等已知未适配 Agent 时，安装器会提醒用户遵守代码硬规范、不要写入违规代码。`hook` 遇到未注册的 `--agent` 或未识别的载荷会退出码 0 放行并在 stderr 提醒遵守硬规范，不会崩溃或误拦截。新增适配器见 `docs/adapters.md`。
 - 保存监听与 git hooks 保持不变，作为额外兜底。
 
 ## 停止与卸载

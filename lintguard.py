@@ -65,7 +65,7 @@ from lintguard_win import (
     write_watch_pid,
 )
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 STATE_DIR = ".lintguard"
 DEFAULT_MAX_LINES = MAX_LINES_HARD_CAP
 WATCH_INTERVAL = 1.0
@@ -868,7 +868,7 @@ def build_parser():
     p_stop.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
     p_hook = sub.add_parser("hook", help=argparse.SUPPRESS)
     p_hook.add_argument("--root", default=None)
-    p_hook.add_argument("--agent", choices=("claude", "cursor", "copilot", "codex"), default=None)
+    p_hook.add_argument("--agent", default=None)
     for flag in ("--root",):
         parser.add_argument(flag, default=None, help=argparse.SUPPRESS)
     for flag in ("--no-elevate", "--no-acl", "--no-watch", "--no-shortcut", "--elevated", "--once"):

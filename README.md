@@ -18,6 +18,7 @@ AI Coding Agent 会写代码，但不一定会遵守团队规范。lintGuard 把
 
 - **单一内置规则** — 纯代码文件 1000 行上限；CSS、JSON、HTML 等样式、模板、数据与配置格式不受行数限制。
 - **写前拦截** — 为 Claude Code / Copilot CLI、Codex、Cursor 安装 PreToolUse hook；违规的写入与编辑在落盘前被拒绝。
+- **适配器扩展** — 适配器位于 [`lintguard_adapters/`](lintguard_adapters)；未适配的 Agent 不会被误写配置，安装时会提示。
 - **保存时提示** — 后台隐藏监听，违规时弹窗并写入错误日志，不阻塞编辑器保存。
 - **提交时硬拦截** — 同时使用 `pre-commit` 与 `prepare-commit-msg`，普通 `git commit --no-verify` 也会被拦下。
 - **用户自定义规则** — 支持逐行正则、外部 linter，以及包含目录、排除目录和扩展名范围配置。
@@ -89,6 +90,7 @@ CONFIG = {
 
 - 本地 hook 不是绝对安全边界；修改 `core.hooksPath`、使用 plumbing 命令或走服务端提交仍可能绕过。需要强门禁时，请在 CI 中运行同样的检查。
 - 写前拦截依赖 Agent 的 PreToolUse hook，只覆盖文件写入工具；shell 命令或未接入 hook 的工具仍可绕过。保存监听只提示，`git commit` 仍是硬拦截。
+- 未内置适配器的 Agent 只提醒遵守代码硬规范、不写 hook，也不影响其他功能。
 - 仅支持 Windows；exe 未签名；非 git 项目只安装监听与 AI Agent hook，不安装 git hooks。
 - 打包后不能修改规则；需要修改源码并重新打包。
 
@@ -102,6 +104,8 @@ powershell -File .\build.ps1
 ```
 
 入口是 [`lintguard.py`](lintguard.py)，源码配置是 [`lintguard_config.py`](lintguard_config.py)，测试位于 [`tests/`](tests)。
+
+接入新 Agent 见 [`docs/adapters.md`](docs/adapters.md) 与 [`examples/agent_adapter_example.py`](examples/agent_adapter_example.py)。
 
 ## Contributing
 
