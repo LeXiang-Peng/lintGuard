@@ -10,6 +10,7 @@ from lintguard_config import (
     PROTECT_EXTENSION_RENAME, PURE_CODE_EXTENSIONS,
 )
 from lintguard_protect import restore_extension_renames, snapshot_meta
+from lintguard_agent import cmd_hook, install_agent_hooks, uninstall_agent_hooks
 from lintguard_proc import (
     WatchRunningError,
     existing_watch_message,
@@ -64,7 +65,7 @@ from lintguard_win import (
     write_watch_pid,
 )
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 STATE_DIR = ".lintguard"
 DEFAULT_MAX_LINES = MAX_LINES_HARD_CAP
 WATCH_INTERVAL = 1.0
@@ -430,7 +431,7 @@ def check_files(root, cfg, files, staged=False):
 def command_argv(command):
     return list(command) if isinstance(command, list) else shlex.split(command, posix=(os.name != "nt"))
 
-def run_external(root, cfg, files):
+def run_external(root, cfg, files, path_map=None):
     issues, env_error = [], False
     if not files:
         return issues, env_error
@@ -450,7 +451,7 @@ def run_external(root, cfg, files):
             issues.append(Issue(".", spec["id"], "找不到外部命令: %s" % exe))
             env_error = True
             continue
-        work_files = [os.path.join(root, f.replace("/", os.sep)) for f in selected]
+        work_files = [(path_map or {}).get(f, os.path.join(root, f.replace("/", os.sep))) for f in selected]
         try:
             proc = subprocess.run(argv + work_files, cwd=root, capture_output=True, text=True,
                                   encoding="utf-8", errors="replace")
@@ -620,7 +621,7 @@ def cmd_watch(root, once=False, interval=WATCH_INTERVAL, hidden=False, notify=Tr
     try:
         print("lintGuard watch: 监听 %s" % root)
         print("日志: %s" % log_path)
-        print("说明: 保存监听只检查并提示，不能阻止编辑器保存；提交拦截由 git pre-commit 与 prepare-commit-msg hook 完成。")
+        print("说明: 保存监听只检查并提示，不能阻止编辑器保存；AI Agent 写前拦截由 PreToolUse hook 完成。")
         issues, checked, env_error = _watch_run_check(root, cfg)
         _watch_after_check(root, issues, checked, notifier)
         notifier.wait_idle(1.0)
@@ -774,6 +775,7 @@ def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevate
     load_config(root)
     hook_status = install_hook(root)
     ensure_state_dir(root)
+    agent_hooks, _skipped = install_agent_hooks(root)
     watch_status, shortcut_status = "skipped", "skipped"
     if watch:
         start_watch_process(root)
@@ -795,6 +797,7 @@ def cmd_install(root, elevate=True, acl=True, watch=True, shortcut=True, elevate
     print("路径: %s" % root)
     print("配置: 源码内置（打包后不可改）")
     print("hook: %s" % hook_status)
+    print("agent-hooks: %s" % (", ".join(agent_hooks) or "none"))
     print("watch: %s" % watch_status)
     if watch:
         print("watch 日志: %s" % watch_log_path(root))
@@ -826,6 +829,7 @@ def cmd_uninstall(root):
     kill_watch_instances(root)
     remove_startup_shortcut(root)
     uninstall_hooks(root)
+    uninstall_agent_hooks(root)
     state = os.path.join(root, STATE_DIR)
     if os.path.isdir(state):
         shutil.rmtree(state, ignore_errors=True)
@@ -862,6 +866,9 @@ def build_parser():
     p_stop.add_argument("--root", default=None)
     p_stop.add_argument("--no-elevate", action="store_true", help=argparse.SUPPRESS)
     p_stop.add_argument("--elevated", action="store_true", help=argparse.SUPPRESS)
+    p_hook = sub.add_parser("hook", help=argparse.SUPPRESS)
+    p_hook.add_argument("--root", default=None)
+    p_hook.add_argument("--agent", choices=("claude", "cursor", "copilot", "codex"), default=None)
     for flag in ("--root",):
         parser.add_argument(flag, default=None, help=argparse.SUPPRESS)
     for flag in ("--no-elevate", "--no-acl", "--no-watch", "--no-shortcut", "--elevated", "--once"):
@@ -879,7 +886,7 @@ def looks_like_install_flags(argv):
         return True
     if argv[0] in ("-h", "--help", "--version", "-V"):
         return False
-    if argv[0] in ("check", "watch", "install", "uninstall", "stop"):
+    if argv[0] in ("check", "watch", "install", "uninstall", "stop", "hook"):
         return False
     return all(a.split("=")[0] in flags for a in argv)
 
@@ -902,12 +909,12 @@ def is_generic_elevate_failure(exc):
 def _cli_command(argv):
     if looks_like_install_flags(argv):
         return "install"
-    if argv and argv[0] in ("check", "watch", "install", "uninstall", "stop"):
+    if argv and argv[0] in ("check", "watch", "install", "uninstall", "stop", "hook"):
         return argv[0]
     return None
 
 def maybe_show_startup_error(exc, command):
-    if command == "check" or is_generic_elevate_failure(exc) or not _stdio_interactive():
+    if command in ("check", "hook") or is_generic_elevate_failure(exc) or not _stdio_interactive():
         return
     title = "lintGuard 重复启动" if isinstance(exc, WatchRunningError) else "lintGuard 无法启动"
     try:
@@ -937,6 +944,8 @@ def main(argv=None):
             return 0
         if ns.command == "check":
             return cmd_check(resolve_check_root(ns.root), staged=ns.staged, files=ns.files)
+        if ns.command == "hook":
+            return cmd_hook(ns.root, ns.agent)
         if ns.command == "watch":
             root = resolve_check_root(ns.root)
             if (not ns.once) and (not ns.elevated):

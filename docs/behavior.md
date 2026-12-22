@@ -5,9 +5,10 @@
 无参数运行 `lintGuard.exe` 会安装到 exe 所在目录：
 
 1. 安装 git `pre-commit` 与 `prepare-commit-msg` hook；已有 hook 分别备份为 `*.lintguard.bak`，检查通过后继续调用。
-2. 启动隐藏后台 `watch`，并创建最高权限的 SYSTEM 开机任务（`AtStartup`）。
-3. 设置 ACL 与 Windows 高完整性标签保护核心文件。
-4. 使用打包进 exe 的源码配置；使用阶段没有配置文件，不能修改或删除内置规则。
+2. 写入 Claude Code / Copilot CLI、Cursor、Codex 的写前 hook；保留已有配置。
+3. 启动隐藏后台 `watch`，并创建最高权限的 SYSTEM 开机任务（`AtStartup`）。
+4. 设置 ACL 与 Windows 高完整性标签保护核心文件。
+5. 使用打包进 exe 的源码配置；使用阶段没有配置文件，不能修改或删除内置规则。
 
 ## 权限与路径
 
@@ -43,6 +44,13 @@
 - `pre-commit` 与 `prepare-commit-msg` 都执行 `check --staged`，检查的是 git 暂存区内容。
 - 普通 `git commit --no-verify` 会跳过 `pre-commit` / `commit-msg`，但仍执行 `prepare-commit-msg`，因此同样会被本地拦截。
 - `check --staged` 用 git index 内容，工作区已改短但暂存区仍是超限版本时仍会拦截。
+
+## 写前拦截（AI Agent hooks）
+
+- 安装器写入 `.claude/settings.json`（Claude Code；Copilot CLI 也会读取）、`.cursor/hooks.json` 与 `.codex/hooks.json`，只追加 lintGuard 条目；卸载时移除这些条目，保留其他设置和 hook。
+- `Write`、`Edit`、`MultiEdit`、`apply_patch` 执行前检查候选内容，违规时返回 deny；Agent 会收到 FAIL 摘要，文件不会落盘。规则与 `check` 相同，外部命令检查的是临时副本。
+- 只覆盖对应文件写入工具；shell 命令、未接入 hook 的工具或关闭 hook 仍可绕过。Codex 首次使用需在 `/hooks` 中信任项目 hook；Copilot CLI 需信任项目目录。
+- 保存监听与 git hooks 保持不变，作为额外兜底。
 
 ## 停止与卸载
 
